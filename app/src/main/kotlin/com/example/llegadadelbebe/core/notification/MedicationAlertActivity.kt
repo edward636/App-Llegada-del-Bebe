@@ -56,6 +56,15 @@ import androidx.compose.ui.unit.sp
 import com.example.llegadadelbebe.core.security.SecureConfig
 import com.example.llegadadelbebe.core.storage.LocalPreferences
 import com.example.llegadadelbebe.data.remote.GoogleSheetsService
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Medication
+import androidx.compose.material.icons.rounded.Restaurant
+import androidx.compose.material.icons.rounded.Snooze
+import androidx.compose.material3.Icon
+import com.example.llegadadelbebe.ui.theme.LocalMaternalColors
 import com.example.llegadadelbebe.ui.theme.LlegadaDelBebeTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -102,8 +111,9 @@ class MedicationAlertActivity : ComponentActivity() {
 
         startGentleAlarmSound()
 
+        val themeMode = LocalPreferences(this).getThemeMode()
         setContent {
-            LlegadaDelBebeTheme {
+            LlegadaDelBebeTheme(themeMode = themeMode) {
                 MedicationAlertScreen(
                     medName = medName,
                     dose = dose,
@@ -224,12 +234,13 @@ fun MedicationAlertScreen(
     onTakeDose: () -> Unit,
     onSnoozeDose: () -> Unit
 ) {
+    val maternal = LocalMaternalColors.current
     val infiniteTransition = rememberInfiniteTransition(label = "pulse_scale")
     val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 1.08f,
+        initialValue = 0.96f,
+        targetValue = 1.06f,
         animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
+            animation = tween(1100, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulse_animation"
@@ -241,9 +252,9 @@ fun MedicationAlertScreen(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFFFFF0F5),
-                        Color(0xFFFCE4EC),
-                        Color(0xFFFFFFFF)
+                        maternal.diaryGradientStart,
+                        MaterialTheme.colorScheme.background,
+                        MaterialTheme.colorScheme.background
                     )
                 )
             )
@@ -254,41 +265,47 @@ fun MedicationAlertScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Ícono pulsante llamativo
+            // Ícono pulsante cálido (respetando Noche de Cuna AMOLED sin encandilar)
             Surface(
                 shape = CircleShape,
-                color = Color(0xFFE91E63).copy(alpha = 0.15f),
+                color = maternal.momContainer,
+                border = BorderStroke(2.dp, maternal.momAccent.copy(alpha = 0.45f)),
                 modifier = Modifier
-                    .size(100.dp)
+                    .size(96.dp)
                     .scale(pulseScale)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text("🌸", fontSize = 46.sp)
+                    Icon(
+                        imageVector = Icons.Rounded.Medication,
+                        contentDescription = null,
+                        tint = maternal.momAccent,
+                        modifier = Modifier.size(46.dp)
+                    )
                 }
             }
 
             Text(
-                text = "⏰ ¡Hora de tu Vitamina!",
+                text = "¡Hora de tu vitamina!",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.ExtraBold,
-                color = Color(0xFFC2185B),
+                color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
 
             Text(
-                text = "Recordatorio prioritario de salud materna",
+                text = "Cuidando de ti y de Ethan Eduardo",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFF880E4F),
+                color = maternal.momAccent,
                 fontWeight = FontWeight.Medium
             )
 
             // Tarjeta central con los detalles del medicamento
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                border = BorderStroke(2.dp, Color(0xFFF8BBD0)),
-                elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+                shape = RoundedCornerShape(26.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                elevation = CardDefaults.cardElevation(defaultElevation = if (maternal.isDark) 0.dp else 4.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
@@ -296,50 +313,66 @@ fun MedicationAlertScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFFFCE4EC),
-                        modifier = Modifier.padding(bottom = 4.dp)
+                        shape = RoundedCornerShape(999.dp),
+                        color = maternal.momContainer
                     ) {
-                        Text(
-                            text = "⏰ Horario programado: $scheduledTime",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFC2185B),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Alarm,
+                                contentDescription = null,
+                                tint = maternal.momAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Horario: $scheduledTime",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = maternal.momOnContainer
+                            )
+                        }
                     }
 
                     Text(
                         text = medName,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Black,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface,
                         textAlign = TextAlign.Center
                     )
 
                     Text(
-                        text = "🥄 Dosis recomendada: $dose",
-                        fontSize = 15.sp,
+                        text = "Dosis: $dose",
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary
                     )
 
                     if (instructions.isNotBlank()) {
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFFE3F2FD),
+                            shape = RoundedCornerShape(12.dp),
+                            color = maternal.infoBg,
+                            border = BorderStroke(1.dp, maternal.infoBorder),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("🍽️", fontSize = 16.sp)
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Restaurant,
+                                    contentDescription = null,
+                                    tint = maternal.infoText,
+                                    modifier = Modifier.size(18.dp)
+                                )
                                 Text(
                                     text = instructions,
-                                    fontSize = 13.sp,
-                                    color = Color(0xFF0D47A1),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = maternal.infoText,
                                     fontWeight = FontWeight.Medium
                                 )
                             }
@@ -347,60 +380,74 @@ fun MedicationAlertScreen(
                     }
 
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color(0xFFFFF8E1),
+                        shape = RoundedCornerShape(12.dp),
+                        color = maternal.warningBg,
+                        border = BorderStroke(1.dp, maternal.warningBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("💙", fontSize = 16.sp)
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Favorite,
+                                contentDescription = null,
+                                tint = maternal.warningText,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Text(
-                                text = "Al pulsar 'Ya me la tomé', se le avisará a Papá Edward en tiempo real para su tranquilidad.",
-                                fontSize = 11.sp,
-                                color = Color(0xFFE65100),
-                                fontWeight = FontWeight.Normal
+                                text = "Al confirmar, avisaremos a Papá Edward en tiempo real.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = maternal.warningText
                             )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            // Botón Gigante de Confirmación
             Button(
                 onClick = onTakeDose,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(60.dp),
-                shape = RoundedCornerShape(18.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+                    .height(58.dp),
+                shape = RoundedCornerShape(999.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary
+                )
             ) {
+                Icon(imageVector = Icons.Rounded.CheckCircle, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "✅ ¡YA ME LA TOMÉ!",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Black,
-                    color = Color.White
+                    text = "¡Ya me la tomé!",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold
                 )
             }
 
-            // Botón Secundario de Posponer
             OutlinedButton(
                 onClick = onSnoozeDose,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.5.dp, Color(0xFFC2185B))
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.5.dp, maternal.momAccent)
             ) {
+                Icon(
+                    imageVector = Icons.Rounded.Snooze,
+                    contentDescription = null,
+                    tint = maternal.momAccent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "⏰ Posponer 10 minutos",
-                    fontSize = 14.sp,
+                    text = "Posponer 10 minutos",
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFFC2185B)
+                    color = maternal.momAccent
                 )
             }
         }

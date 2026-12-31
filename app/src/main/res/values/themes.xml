@@ -2,4 +2,10 @@
 <resources>
 
     <style name="Theme.LlegadaDelBebe" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <style name="Theme.LlegadaDelBebe.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#FDFBF7</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/Theme.LlegadaDelBebe</item>
+    </style>
 </resources>

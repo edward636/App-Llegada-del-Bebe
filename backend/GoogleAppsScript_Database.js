@@ -96,10 +96,10 @@ function getOrCreateSheet(sheetName) {
       case SHEET_CONFIG:
         sheet.appendRow(["versionCode", "versionName", "apkUrl", "changelog", "updatedAt"]);
         sheet.appendRow([
-          29,
-          "1.6.6",
-          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.6.6/app-release.apk",
-          "Actualización v1.6.6: Sincronización instantánea con caché unificada de registros SYS_*, reflejo tabular automático en Medicamentos_Prenatales y botón X para cerrar advertencias en vitaminas.",
+          30,
+          "1.7.0",
+          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.7.0/app-release.apk",
+          "Actualización v1.7.0: Rediseño maternal Nido Cálido y Noche de Cuna AMOLED para Ethan Eduardo, ilustraciones acuarela, animaciones fluidas, tipografía redondeada, íconos vectoriales, Speed Dial compacto y sincronización blindada con Mutex.",
           new Date().toISOString()
         ]);
         sheet.getRange(1, 1, 1, 5).setFontWeight("bold").setBackground("#D8F3DC");
@@ -124,28 +124,28 @@ function doGet(e) {
     try {
       const configSheet = getOrCreateSheet(SHEET_CONFIG);
       let vCode = Number(configSheet.getRange(2, 1).getValue()) || 0;
-      if (vCode < 29) {
+      if (vCode < 30) {
         configSheet.getRange(2, 1, 1, 5).setValues([[
-          29,
-          "1.6.6",
-          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.6.6/app-release.apk",
-          "Actualización v1.6.6: Sincronización instantánea con caché unificada de registros SYS_*, reflejo tabular automático en Medicamentos_Prenatales y botón X para cerrar advertencias en vitaminas.",
+          30,
+          "1.7.0",
+          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.7.0/app-release.apk",
+          "Actualización v1.7.0: Rediseño maternal Nido Cálido y Noche de Cuna AMOLED para Ethan Eduardo, ilustraciones acuarela, animaciones fluidas, tipografía redondeada, íconos vectoriales, Speed Dial compacto y sincronización blindada con Mutex.",
           new Date().toISOString()
         ]]);
       }
       const row = configSheet.getRange(2, 1, 1, 5).getValues()[0];
       return jsonResponse({
-        latestVersionCode: Number(row[0]) || 29,
-        latestVersionName: String(row[1]) || "1.6.6",
-        apkUrl: String(row[2]) || "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.6.6/app-release.apk",
-        changelog: String(row[3]) || "Actualización v1.6.6 oficial disponible."
+        latestVersionCode: Number(row[0]) || 30,
+        latestVersionName: String(row[1]) || "1.7.0",
+        apkUrl: String(row[2]) || "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.7.0/app-release.apk",
+        changelog: String(row[3]) || "Actualización v1.7.0 oficial disponible."
       });
     } catch (err) {
       return jsonResponse({
-        latestVersionCode: 29,
-        latestVersionName: "1.6.6",
-        apkUrl: "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.6.6/app-release.apk",
-        changelog: "Actualización v1.6.6 oficial disponible."
+        latestVersionCode: 30,
+        latestVersionName: "1.7.0",
+        apkUrl: "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.7.0/app-release.apk",
+        changelog: "Actualización v1.7.0 oficial disponible."
       });
     }
   }

@@ -5,8 +5,8 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Cochecito de Bebé (Stroller) en Blanco y Menta Pastel -->
-    
+    <!-- Cochecito de Bebé ("Nido Cálido": Blanco Nube, Crema, Salvia y Durazno) -->
+
     <!-- Manillar / Empuñadura -->
     <path
         android:strokeColor="#FFFFFF"
@@ -21,9 +21,9 @@
         android:fillColor="#FFFFFF"
         android:pathData="M44,46 C44,38 52,32 62,32 L68,32 C74,32 78,36 78,42 L78,56 C78,61 73,65 67,65 L49,65 C44,65 40,61 40,56 L44,46 Z" />
 
-    <!-- Detalle interior de la capota (Azul Suave) -->
+    <!-- Detalle interior de la capota (Crema Algodón suave) -->
     <path
-        android:fillColor="#E8F1F5"
+        android:fillColor="#F7F3EC"
         android:pathData="M52,35 C58,35 64,38 66,43 L48,47 C48,41 50,35 52,35 Z" />
 
     <!-- Chasis inferior -->
@@ -34,24 +34,24 @@
         android:fillColor="#00000000"
         android:pathData="M46,65 L43,73 M66,65 L69,73 M43,73 L69,73" />
 
-    <!-- Rueda Izquierda -->
+    <!-- Rueda Izquierda (Salvia Tierna) -->
     <path
-        android:fillColor="#A8E6CF"
+        android:fillColor="#7EC4B4"
         android:pathData="M43,75m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0" />
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M43,75m-2,0a2,2 0,1 1,4 0a2,2 0,1 1,-4 0" />
 
-    <!-- Rueda Derecha -->
+    <!-- Rueda Derecha (Salvia Tierna) -->
     <path
-        android:fillColor="#A8E6CF"
+        android:fillColor="#7EC4B4"
         android:pathData="M69,75m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0" />
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M69,75m-2,0a2,2 0,1 1,4 0a2,2 0,1 1,-4 0" />
 
-    <!-- Corazón / Estrella de amor arriba a la derecha -->
+    <!-- Corazón de amor arriba a la derecha (Rosa Durazno Suave) -->
     <path
-        android:fillColor="#A8E6CF"
+        android:fillColor="#F4A9A1"
         android:pathData="M72,25 C72,22 75,20 78,22 C81,20 84,22 84,25 C84,29 78,33 78,33 C78,33 72,29 72,25 Z" />
 </vector>

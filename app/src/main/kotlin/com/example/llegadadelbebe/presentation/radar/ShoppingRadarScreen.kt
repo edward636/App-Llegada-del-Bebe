@@ -41,6 +41,8 @@ import com.example.llegadadelbebe.core.ui.bouncyPress
 import com.example.llegadadelbebe.core.util.ImageCaptureHelper
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,7 +51,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -61,8 +63,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import com.example.llegadadelbebe.core.ui.MaternalIconPill
+import com.example.llegadadelbebe.core.ui.MaternalSpeedDialFab
+import com.example.llegadadelbebe.core.ui.MaternalTopBar
+import com.example.llegadadelbebe.ui.theme.LocalMaternalColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -238,127 +242,60 @@ fun ShoppingRadarScreen(
     }
 
     Scaffold(
-        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = "Radar & Presupuesto 🛍️📍",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Memoria GPS • Farmatodo • Tasa BCV",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                },
-                navigationIcon = {
-                    Surface(
-                        onClick = onBack,
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier
-                            .padding(start = 12.dp)
-                            .size(42.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text("←", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                },
+            MaternalTopBar(
+                title = "Radar de Precios",
+                subtitle = "Farmatodo · BCV · Comercios GPS",
+                onBack = onBack,
                 actions = {
-                    Surface(
-                        onClick = { viewModel.refreshBcvRate() },
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.padding(end = 12.dp).size(40.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (isLoadingBcv) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text("🔄", fontSize = 16.sp)
-                            }
+                    if (isLoadingBcv) {
+                        Box(
+                            modifier = Modifier.size(40.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         }
+                    } else {
+                        MaternalIconPill(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = "Actualizar tasa BCV",
+                            onClick = { viewModel.refreshBcvRate() }
+                        )
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                }
             )
         },
         floatingActionButton = {
             if (selectedTab == 0) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalAlignment = Alignment.End
-                ) {
-                    // 1. Escanear con Cámara e IA (solo icono)
-                    FloatingActionButton(
-                        onClick = {
-                            val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                            if (hasCam) launchCamera() else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                        },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = Color.White,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .bouncyPress()
-                    ) {
-                        Text("📷", fontSize = 20.sp)
+                MaternalSpeedDialFab(
+                    onCameraClick = {
+                        val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                        if (hasCam) launchCamera() else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    },
+                    onGalleryClick = { radarGalleryLauncher.launch("image/*") },
+                    onManualClick = {
+                        coroutineScope.launch {
+                            val loc = StoreLocationHelper.captureCurrentStoreLocation(context, knownStores = knownStores)
+                            pendingQuoteDraft = ProductPriceQuote(
+                                productName = "",
+                                storeName = loc.name,
+                                storeAddress = loc.address,
+                                latitude = loc.latitude,
+                                longitude = loc.longitude,
+                                googleMapsName = loc.googleMapsName,
+                                priceAmount = 0.0,
+                                priceCurrency = CurrencyType.USD,
+                                bcvRateApplied = bcvRate.rate,
+                                priceUsdEquivalent = 0.0,
+                                unitPriceUsd = 0.0,
+                                quotedAt = ""
+                            )
+                            showAddDialog = true
+                        }
                     }
-
-                    // 2. Escanear desde Galería con IA (solo icono)
-                    FloatingActionButton(
-                        onClick = { radarGalleryLauncher.launch("image/*") },
-                        containerColor = MaterialTheme.colorScheme.tertiary,
-                        contentColor = Color.White,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .bouncyPress()
-                    ) {
-                        Text("🖼️", fontSize = 20.sp)
-                    }
-
-                    // 3. Registrar Cotización Manual / Barcode (solo icono)
-                    FloatingActionButton(
-                        onClick = {
-                            coroutineScope.launch {
-                                val loc = StoreLocationHelper.captureCurrentStoreLocation(context, knownStores = knownStores)
-                                pendingQuoteDraft = ProductPriceQuote(
-                                    productName = "",
-                                    storeName = loc.name,
-                                    storeAddress = loc.address,
-                                    latitude = loc.latitude,
-                                    longitude = loc.longitude,
-                                    googleMapsName = loc.googleMapsName,
-                                    priceAmount = 0.0,
-                                    priceCurrency = CurrencyType.USD,
-                                    bcvRateApplied = bcvRate.rate,
-                                    priceUsdEquivalent = 0.0,
-                                    unitPriceUsd = 0.0,
-                                    quotedAt = ""
-                                )
-                                showAddDialog = true
-                            }
-                        },
-                        containerColor = MaterialTheme.colorScheme.secondary,
-                        contentColor = Color.White,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .bouncyPress()
-                    ) {
-                        Text("➕", fontSize = 20.sp)
-                    }
-                }
+                )
             }
         }
     ) { innerPadding ->

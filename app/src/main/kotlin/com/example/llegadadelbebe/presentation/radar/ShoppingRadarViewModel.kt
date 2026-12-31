@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -41,6 +43,8 @@ class ShoppingRadarViewModel(
     private val farmatodoClient = FarmatodoApiClient()
     private val geminiClient = GeminiClient()
     private val googleSheetsService = com.example.llegadadelbebe.data.remote.GoogleSheetsService()
+    private val quotesSyncMutex = Mutex()
+    private val storesSyncMutex = Mutex()
 
     private val _bcvRate = MutableStateFlow(
         BcvExchangeRate(
@@ -542,75 +546,74 @@ class ShoppingRadarViewModel(
     ) {
         if (sheetUrl.isBlank()) return
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val localDeletedIds = localPreferences.getDeletedQuoteIds()
-            val pendingUploadIds = localPreferences.getPendingUploadQuoteIds()
-            val remoteResult = googleSheetsService.fetchSystemRecordWithMeta(
-                webAppUrl = sheetUrl,
-                systemId = com.example.llegadadelbebe.data.remote.GoogleSheetsService.SYS_RADAR_QUOTES
-            )
-            if (remoteResult.isFailure) return@launch
-
-            val remoteData = remoteResult.getOrThrow()
-            if (remoteData.deletedIds.isNotEmpty()) {
-                localPreferences.recordDeletedQuoteIds(remoteData.deletedIds)
-            }
-            val allDeletedIds = localDeletedIds + remoteData.deletedIds
-            var hasLocalChanges = pendingUploadIds.isNotEmpty() ||
-                forceUpload ||
-                (localDeletedIds - remoteData.deletedIds).isNotEmpty()
-
-            val remotePayload = remoteData.payload
-            if (!remotePayload.isNullOrBlank()) {
-                val parsedRemote = localPreferences.parseQuotesJson(remotePayload)
-                if (parsedRemote.any { it.id in allDeletedIds }) {
-                    hasLocalChanges = true
-                }
-                val remoteQuotes = parsedRemote.filterNot { it.id in allDeletedIds }
-                val currentMap = _quotes.value.filterNot { it.id in allDeletedIds }.associateBy { it.id }.toMutableMap()
-                val merged = mutableListOf<ProductPriceQuote>()
-
-                for (rq in remoteQuotes) {
-                    val localExisting = currentMap.remove(rq.id)
-                    // Conservar miniatura local si existe en este teléfono
-                    val hydrated = if (rq.photoBase64.isBlank() && localExisting != null && localExisting.photoBase64.isNotBlank()) {
-                        rq.copy(photoBase64 = localExisting.photoBase64)
-                    } else {
-                        rq
-                    }
-                    merged.add(hydrated)
-                }
-
-                // Conservar cotizaciones locales válidas que aún no estaban en la nube y no han sido borradas
-                for ((_, localQuote) in currentMap) {
-                    merged.add(localQuote)
-                    hasLocalChanges = true
-                }
-
-                val sorted = merged.sortedByDescending { it.quotedAt }
-                _quotes.value = sorted
-                localPreferences.saveRadarQuotesCache(sorted)
-            } else if (_quotes.value.isNotEmpty()) {
-                val activeLocal = _quotes.value.filterNot { it.id in allDeletedIds }
-                _quotes.value = activeLocal
-                localPreferences.saveRadarQuotesCache(activeLocal)
-                if (activeLocal.isNotEmpty()) {
-                    hasLocalChanges = true
-                }
-            }
-
-            // Subir cotizaciones compactas (sin Base64 pesado) para nunca exceder los 50,000 caracteres por celda
-            if (hasLocalChanges) {
-                val activeQuotes = _quotes.value.filterNot { it.id in allDeletedIds }
-                val jsonPayload = localPreferences.quotesToJson(activeQuotes, includePhotos = false)
-                val saveResult = googleSheetsService.saveSystemRecord(
+            quotesSyncMutex.withLock {
+                val localDeletedIds = localPreferences.getDeletedQuoteIds()
+                val pendingUploadIds = localPreferences.getPendingUploadQuoteIds()
+                val remoteResult = googleSheetsService.fetchSystemRecordWithMeta(
                     webAppUrl = sheetUrl,
-                    systemId = com.example.llegadadelbebe.data.remote.GoogleSheetsService.SYS_RADAR_QUOTES,
-                    name = "Cotizaciones de Precios",
-                    jsonPayload = jsonPayload,
-                    deletedIds = allDeletedIds
+                    systemId = com.example.llegadadelbebe.data.remote.GoogleSheetsService.SYS_RADAR_QUOTES
                 )
-                if (saveResult.isSuccess && saveResult.getOrNull() == true) {
-                    localPreferences.clearPendingUploadQuoteIds()
+                if (remoteResult.isFailure) return@withLock
+
+                val remoteData = remoteResult.getOrThrow()
+                if (remoteData.deletedIds.isNotEmpty()) {
+                    localPreferences.recordDeletedQuoteIds(remoteData.deletedIds)
+                }
+                val allDeletedIds = localDeletedIds + remoteData.deletedIds
+                var hasLocalChanges = pendingUploadIds.isNotEmpty() ||
+                    forceUpload ||
+                    (localDeletedIds - remoteData.deletedIds).isNotEmpty()
+
+                val remotePayload = remoteData.payload
+                if (!remotePayload.isNullOrBlank()) {
+                    val parsedRemote = localPreferences.parseQuotesJson(remotePayload)
+                    if (parsedRemote.any { it.id in allDeletedIds }) {
+                        hasLocalChanges = true
+                    }
+                    val remoteQuotes = parsedRemote.filterNot { it.id in allDeletedIds }
+                    val currentMap = _quotes.value.filterNot { it.id in allDeletedIds }.associateBy { it.id }.toMutableMap()
+                    val merged = mutableListOf<ProductPriceQuote>()
+
+                    for (rq in remoteQuotes) {
+                        val localExisting = currentMap.remove(rq.id)
+                        val hydrated = if (rq.photoBase64.isBlank() && localExisting != null && localExisting.photoBase64.isNotBlank()) {
+                            rq.copy(photoBase64 = localExisting.photoBase64)
+                        } else {
+                            rq
+                        }
+                        merged.add(hydrated)
+                    }
+
+                    for ((_, localQuote) in currentMap) {
+                        merged.add(localQuote)
+                        hasLocalChanges = true
+                    }
+
+                    val sorted = merged.sortedByDescending { it.quotedAt }
+                    _quotes.value = sorted
+                    localPreferences.saveRadarQuotesCache(sorted)
+                } else if (_quotes.value.isNotEmpty()) {
+                    val activeLocal = _quotes.value.filterNot { it.id in allDeletedIds }
+                    _quotes.value = activeLocal
+                    localPreferences.saveRadarQuotesCache(activeLocal)
+                    if (activeLocal.isNotEmpty()) {
+                        hasLocalChanges = true
+                    }
+                }
+
+                if (hasLocalChanges) {
+                    val activeQuotes = _quotes.value.filterNot { it.id in allDeletedIds }
+                    val jsonPayload = localPreferences.quotesToJson(activeQuotes, includePhotos = false)
+                    val saveResult = googleSheetsService.saveSystemRecord(
+                        webAppUrl = sheetUrl,
+                        systemId = com.example.llegadadelbebe.data.remote.GoogleSheetsService.SYS_RADAR_QUOTES,
+                        name = "Cotizaciones de Precios",
+                        jsonPayload = jsonPayload,
+                        deletedIds = allDeletedIds
+                    )
+                    if (saveResult.isSuccess && saveResult.getOrNull() == true) {
+                        localPreferences.clearPendingUploadQuoteIds()
+                    }
                 }
             }
         }
@@ -625,20 +628,30 @@ class ShoppingRadarViewModel(
     ) {
         if (sheetUrl.isBlank()) return
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val deletedStoreIds = localPreferences.getDeletedStoreIds()
-            val remoteResult = googleSheetsService.fetchSystemRecord(sheetUrl, com.example.llegadadelbebe.data.remote.GoogleSheetsService.SYS_KNOWN_STORES)
-            var hasChangesToUpload = forceUpload
+            storesSyncMutex.withLock {
+                val localDeletedStoreIds = localPreferences.getDeletedStoreIds()
+                val remoteResult = googleSheetsService.fetchSystemRecordWithMeta(
+                    sheetUrl,
+                    com.example.llegadadelbebe.data.remote.GoogleSheetsService.SYS_KNOWN_STORES
+                )
+                if (remoteResult.isFailure) return@withLock
 
-            if (remoteResult.isSuccess) {
-                val remotePayload = remoteResult.getOrNull()
+                val remoteData = remoteResult.getOrThrow()
+                if (remoteData.deletedIds.isNotEmpty()) {
+                    localPreferences.recordDeletedStoreIds(remoteData.deletedIds)
+                }
+                val allDeletedStoreIds = localDeletedStoreIds + remoteData.deletedIds
+                var hasChangesToUpload = forceUpload || (localDeletedStoreIds - remoteData.deletedIds).isNotEmpty()
+
+                val remotePayload = remoteData.payload
                 if (!remotePayload.isNullOrBlank()) {
                     val parsedRemote = localPreferences.parseKnownStoresJson(remotePayload)
-                    if (parsedRemote.any { it.id in deletedStoreIds }) {
+                    if (parsedRemote.any { it.id in allDeletedStoreIds }) {
                         hasChangesToUpload = true
                     }
-                    val remoteStores = parsedRemote.filterNot { it.id in deletedStoreIds }
+                    val remoteStores = parsedRemote.filterNot { it.id in allDeletedStoreIds }
                     val localStores = localPreferences.getKnownStoreLocations()
-                        .filterNot { it.id in deletedStoreIds }
+                        .filterNot { it.id in allDeletedStoreIds }
                         .associateBy { it.id }
                         .toMutableMap()
                     val remoteIds = remoteStores.map { it.id }.toSet()
@@ -662,15 +675,15 @@ class ShoppingRadarViewModel(
                     hasChangesToUpload = true
                 }
 
-                // Subir el consolidado a la nube cuando existan cambios o eliminaciones
                 if (hasChangesToUpload) {
-                    val currentStores = localPreferences.getKnownStoreLocations().filterNot { it.id in deletedStoreIds }
+                    val currentStores = localPreferences.getKnownStoreLocations().filterNot { it.id in allDeletedStoreIds }
                     val jsonPayload = localPreferences.knownStoresToJson(currentStores)
                     googleSheetsService.saveSystemRecord(
                         webAppUrl = sheetUrl,
                         systemId = com.example.llegadadelbebe.data.remote.GoogleSheetsService.SYS_KNOWN_STORES,
                         name = "Comercios y Farmacias GPS",
-                        jsonPayload = jsonPayload
+                        jsonPayload = jsonPayload,
+                        deletedIds = allDeletedStoreIds
                     )
                 }
             }

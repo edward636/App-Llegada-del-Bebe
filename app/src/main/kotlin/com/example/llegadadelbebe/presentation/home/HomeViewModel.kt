@@ -44,7 +44,7 @@ class HomeViewModel(
 
     private val geminiClient: GeminiClient = GeminiClient()
 
-    private val _babyName = MutableStateFlow(localPreferences?.getBabyName() ?: "Nuestro Niño")
+    private val _babyName = MutableStateFlow(localPreferences?.getBabyName() ?: LocalPreferences.DEFAULT_BABY_NAME)
     val babyName: StateFlow<String> = _babyName.asStateFlow()
 
     // Fecha de Última Regla (FUR / FUM) - Naegele clínico oficial 05/06/2026

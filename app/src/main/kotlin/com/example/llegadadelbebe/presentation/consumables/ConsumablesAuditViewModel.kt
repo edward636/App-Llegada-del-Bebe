@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class ConsumablesAuditViewModel(
     private val repository: BabyInventoryRepository,
@@ -24,6 +26,7 @@ class ConsumablesAuditViewModel(
 ) : ViewModel() {
 
     private val googleSheetsService = com.example.llegadadelbebe.data.remote.GoogleSheetsService()
+    private val bagSyncMutex = Mutex()
 
     private val _checkedBagIds = MutableStateFlow<Set<String>>(localPreferences?.getHospitalBagCheckedIds() ?: emptySet())
     val checkedBagIds: StateFlow<Set<String>> = _checkedBagIds.asStateFlow()
@@ -45,51 +48,54 @@ class ConsumablesAuditViewModel(
     ) {
         if (sheetUrl.isBlank()) return
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val localUpdatedAt = localPreferences?.getHospitalBagUpdatedAt() ?: 0L
-            val remoteResult = googleSheetsService.fetchSystemRecord(sheetUrl, com.example.llegadadelbebe.data.remote.GoogleSheetsService.SYS_HOSPITAL_BAG)
+            bagSyncMutex.withLock {
+                val localUpdatedAt = localPreferences?.getHospitalBagUpdatedAt() ?: 0L
+                val remoteResult = googleSheetsService.fetchSystemRecordWithMeta(
+                    sheetUrl,
+                    com.example.llegadadelbebe.data.remote.GoogleSheetsService.SYS_HOSPITAL_BAG
+                )
 
-            if (remoteResult.isSuccess) {
-                val remotePayload = remoteResult.getOrNull()
-                var remoteUpdatedAt = 0L
-                val remoteSet = mutableSetOf<String>()
+                if (remoteResult.isSuccess) {
+                    val remoteData = remoteResult.getOrThrow()
+                    val remotePayload = remoteData.payload
+                    var remoteUpdatedAt = 0L
+                    val remoteSet = mutableSetOf<String>()
 
-                if (!remotePayload.isNullOrBlank()) {
-                    // Soporte de formato estructurado con timestamp o fallback a arreglo plano
-                    if (remotePayload.trim().startsWith("{")) {
-                        val obj = org.json.JSONObject(remotePayload)
-                        remoteUpdatedAt = obj.optLong("updatedAt", 0L)
-                        val array = obj.optJSONArray("checkedIds") ?: org.json.JSONArray()
-                        for (i in 0 until array.length()) remoteSet.add(array.getString(i))
-                    } else if (remotePayload.trim().startsWith("[")) {
-                        val array = org.json.JSONArray(remotePayload)
-                        for (i in 0 until array.length()) remoteSet.add(array.getString(i))
+                    if (!remotePayload.isNullOrBlank()) {
+                        if (remotePayload.trim().startsWith("{")) {
+                            val obj = org.json.JSONObject(remotePayload)
+                            remoteUpdatedAt = obj.optLong("updatedAt", 0L)
+                            val array = obj.optJSONArray("checkedIds") ?: org.json.JSONArray()
+                            for (i in 0 until array.length()) remoteSet.add(array.getString(i))
+                        } else if (remotePayload.trim().startsWith("[")) {
+                            val array = org.json.JSONArray(remotePayload)
+                            for (i in 0 until array.length()) remoteSet.add(array.getString(i))
+                        }
+
+                        if (remoteUpdatedAt >= localUpdatedAt && !forceUpload) {
+                            localPreferences?.saveHospitalBagCheckedIds(remoteSet)
+                            localPreferences?.saveHospitalBagUpdatedAt(remoteUpdatedAt)
+                            _checkedBagIds.value = remoteSet
+                            return@withLock
+                        }
                     }
 
-                    if (remoteUpdatedAt >= localUpdatedAt && !forceUpload) {
-                        // El otro teléfono hizo un cambio más reciente o igual: adoptar su estado sin re-subir
-                        localPreferences?.saveHospitalBagCheckedIds(remoteSet)
-                        localPreferences?.saveHospitalBagUpdatedAt(remoteUpdatedAt)
-                        _checkedBagIds.value = remoteSet
-                        return@launch
-                    }
-                }
+                    if (localUpdatedAt > remoteUpdatedAt || forceUpload || remotePayload.isNullOrBlank()) {
+                        val current = localPreferences?.getHospitalBagCheckedIds() ?: emptySet()
+                        val array = org.json.JSONArray()
+                        current.forEach { array.put(it) }
+                        val payloadObj = org.json.JSONObject().apply {
+                            put("updatedAt", if (localUpdatedAt > 0L) localUpdatedAt else 1000L)
+                            put("checkedIds", array)
+                        }
 
-                // Si el estado local es más reciente (o cambio manual), subir el estado actual a la nube
-                if (localUpdatedAt > remoteUpdatedAt || forceUpload || remotePayload.isNullOrBlank()) {
-                    val current = localPreferences?.getHospitalBagCheckedIds() ?: emptySet()
-                    val array = org.json.JSONArray()
-                    current.forEach { array.put(it) }
-                    val payloadObj = org.json.JSONObject().apply {
-                        put("updatedAt", if (localUpdatedAt > 0L) localUpdatedAt else 1000L)
-                        put("checkedIds", array)
+                        googleSheetsService.saveSystemRecord(
+                            webAppUrl = sheetUrl,
+                            systemId = com.example.llegadadelbebe.data.remote.GoogleSheetsService.SYS_HOSPITAL_BAG,
+                            name = "Maleta Clínica Empacada",
+                            jsonPayload = payloadObj.toString()
+                        )
                     }
-
-                    googleSheetsService.saveSystemRecord(
-                        webAppUrl = sheetUrl,
-                        systemId = com.example.llegadadelbebe.data.remote.GoogleSheetsService.SYS_HOSPITAL_BAG,
-                        name = "Maleta Clínica Empacada",
-                        jsonPayload = payloadObj.toString()
-                    )
                 }
             }
         }

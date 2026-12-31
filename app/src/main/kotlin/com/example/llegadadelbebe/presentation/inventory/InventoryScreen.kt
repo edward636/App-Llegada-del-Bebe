@@ -38,8 +38,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.example.llegadadelbebe.core.ui.bouncyPress
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,17 +53,20 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import com.example.llegadadelbebe.core.ui.MaternalAlertKind
+import com.example.llegadadelbebe.core.ui.MaternalDismissibleAlert
+import com.example.llegadadelbebe.core.ui.MaternalEmptyState
+import com.example.llegadadelbebe.core.ui.MaternalSpeedDialFab
+import com.example.llegadadelbebe.core.ui.MaternalTopBar
+import com.example.llegadadelbebe.data.repository.CloudSyncStatus
+import com.example.llegadadelbebe.ui.theme.LocalMaternalColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -256,53 +265,52 @@ fun InventoryScreen(
         }
     }
 
+    val maternal = LocalMaternalColors.current
+    val syncIcon = when (syncStatus) {
+        CloudSyncStatus.ONLINE -> Icons.Rounded.CloudDone
+        CloudSyncStatus.SYNCING -> Icons.Rounded.Sync
+        CloudSyncStatus.OFFLINE -> Icons.Rounded.CloudOff
+    }
+    val syncTint = when (syncStatus) {
+        CloudSyncStatus.ONLINE -> maternal.successText
+        CloudSyncStatus.SYNCING -> MaterialTheme.colorScheme.primary
+        CloudSyncStatus.OFFLINE -> maternal.warningText
+    }
+    val syncBg = when (syncStatus) {
+        CloudSyncStatus.ONLINE -> maternal.successBg
+        CloudSyncStatus.SYNCING -> MaterialTheme.colorScheme.primaryContainer
+        CloudSyncStatus.OFFLINE -> maternal.warningBg
+    }
+
     Scaffold(
-        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "Inventario 📋",
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                navigationIcon = {
-                    Surface(
-                        onClick = onBack,
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier
-                            .padding(start = 12.dp)
-                            .size(42.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "←",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                },
+            MaternalTopBar(
+                title = "Inventario de Ethan",
+                subtitle = activeUser,
+                onBack = onBack,
                 actions = {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.padding(end = 12.dp)
+                        shape = RoundedCornerShape(999.dp),
+                        color = syncBg,
+                        border = BorderStroke(1.dp, syncTint.copy(alpha = 0.25f))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(text = syncStatus.icon, fontSize = 12.sp)
+                            Icon(
+                                imageVector = syncIcon,
+                                contentDescription = syncStatus.label,
+                                tint = syncTint,
+                                modifier = Modifier.size(14.dp)
+                            )
                             Text(
                                 text = syncStatus.label,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
+                                style = MaterialTheme.typography.labelSmall,
+                                color = syncTint
                             )
                         }
                     }
@@ -310,59 +318,11 @@ fun InventoryScreen(
             )
         },
         floatingActionButton = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.End
-            ) {
-                // 1. Escanear con Cámara e IA (solo icono)
-                FloatingActionButton(
-                    onClick = {
-                        val hasCamPerm = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.CAMERA
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (hasCamPerm) {
-                            launchCameraWithUri()
-                        } else {
-                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                        }
-                    },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = Color.White,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .bouncyPress()
-                ) {
-                    Text("📷", fontSize = 20.sp)
-                }
-
-                // 2. Escanear desde Galería con IA (solo icono)
-                FloatingActionButton(
-                    onClick = { galleryLauncher.launch("image/*") },
-                    containerColor = MaterialTheme.colorScheme.tertiary,
-                    contentColor = Color.White,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .bouncyPress()
-                ) {
-                    Text("🖼️", fontSize = 20.sp)
-                }
-
-                // 3. Registrar Producto Manual (solo icono)
-                FloatingActionButton(
-                    onClick = { showAddDialog = true },
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    contentColor = Color.White,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .bouncyPress()
-                ) {
-                    Text("➕", fontSize = 20.sp)
-                }
-            }
+            MaternalSpeedDialFab(
+                onCameraClick = launchCameraSafe,
+                onGalleryClick = { galleryLauncher.launch("image/*") },
+                onManualClick = { showAddDialog = true }
+            )
         }
     ) { innerPadding ->
         Column(
@@ -370,75 +330,32 @@ fun InventoryScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .background(MaterialTheme.colorScheme.background)
-                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Indicador del perfil global configurado en Ajustes (sin botones de alternar)
-            Text(
-                text = "👤 Perfil activo en este teléfono: $activeUser",
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
+            MaternalDismissibleAlert(
+                visible = !syncFeedbackMessage.isNullOrBlank(),
+                message = syncFeedbackMessage ?: "",
+                kind = if (syncFeedbackIsError) MaternalAlertKind.DANGER else MaternalAlertKind.SUCCESS,
+                onDismiss = { syncFeedbackMessage = null }
             )
 
-            // Banner de retroalimentación de sincronización inmediata con Google Sheets
-            if (!syncFeedbackMessage.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (syncFeedbackIsError) MaterialTheme.colorScheme.errorContainer else Color(0xFFE8F5E9),
-                    border = BorderStroke(1.dp, if (syncFeedbackIsError) MaterialTheme.colorScheme.error else Color(0xFF4CAF50)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = syncFeedbackMessage ?: "",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (syncFeedbackIsError) MaterialTheme.colorScheme.onErrorContainer else Color(0xFF1B5E20),
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = { syncFeedbackMessage = null }, modifier = Modifier.size(24.dp)) {
-                            Text("✕", fontSize = 12.sp, color = Color.Gray)
-                        }
-                    }
-                }
-            }
+            MaternalDismissibleAlert(
+                visible = cameraErrorMessage.isNotBlank(),
+                message = cameraErrorMessage,
+                kind = MaternalAlertKind.WARNING,
+                onDismiss = { cameraErrorMessage = "" }
+            )
 
-            if (cameraErrorMessage.isNotBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "⚠️ $cameraErrorMessage",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // Buscador estilizado con botón de limpiar y adaptación AMOLED
             com.example.llegadadelbebe.core.ui.BabyTextField(
                 value = searchQuery,
                 onValueChange = { viewModel.updateSearchQuery(it) },
                 label = "Buscar en inventario",
-                placeholder = "Nombre, marca, modelo, ingrediente...",
-                leadingEmoji = "🔍",
+                placeholder = "Nombre, marca, talla, ingrediente...",
+                leadingIcon = Icons.Rounded.Search,
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Chips de filtro por categoría
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -448,28 +365,48 @@ fun InventoryScreen(
                 FilterChip(
                     selected = selectedCategory == null,
                     onClick = { viewModel.selectCategory(null) },
-                    label = { Text("Todos") }
+                    label = { Text("Todos") },
+                    shape = RoundedCornerShape(999.dp)
                 )
                 ProductCategory.entries.forEach { category ->
                     FilterChip(
                         selected = selectedCategory == category,
                         onClick = { viewModel.selectCategory(category) },
-                        label = { Text("${category.icon} ${category.displayName}") }
+                        label = { Text("${category.icon} ${category.displayName}") },
+                        shape = RoundedCornerShape(999.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Cuadrícula de Productos (2 Columnas)
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 180.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(products, key = { it.id }) { product ->
+            if (products.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    MaternalEmptyState(
+                        title = "Sin artículos aquí",
+                        subtitle = if (searchQuery.isNotBlank()) {
+                            "No encontramos resultados para \"$searchQuery\"."
+                        } else {
+                            "Toca el botón + para escanear o registrar el primer artículo de Ethan Eduardo."
+                        }
+                    )
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 104.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(
+                        items = products,
+                        key = { it.id },
+                        contentType = { "product_tile" }
+                    ) { product ->
                     ProductMosaicTile(
                         product = product,
                         onClick = { selectedProductForDetail = product },
@@ -501,6 +438,7 @@ fun InventoryScreen(
                             }
                         }
                     )
+                }
                 }
             }
         }
@@ -745,39 +683,37 @@ fun ProductMosaicTile(
     onStatusToggle: () -> Unit,
     onPackageCountChange: (Int) -> Unit = {}
 ) {
+    val maternal = LocalMaternalColors.current
     val thumbBitmap = remember(product.photoBase64) {
         decodeBase64ToBitmap(product.photoBase64)
     }
 
-    val badgeColor = when (product.status) {
-        ProductStatus.PURCHASED -> Color(0xFF2E7D32)
-        ProductStatus.PENDING -> Color(0xFFC62828)
-        ProductStatus.HOSPITAL_PACKED -> Color(0xFF1565C0)
-        ProductStatus.GIFTED -> Color(0xFF6A1B9A)
+    val (badgeBg, badgeText) = when (product.status) {
+        ProductStatus.PURCHASED -> maternal.successBg to maternal.successText
+        ProductStatus.PENDING -> maternal.dangerBg to maternal.dangerText
+        ProductStatus.HOSPITAL_PACKED -> maternal.infoBg to maternal.infoText
+        ProductStatus.GIFTED -> maternal.momContainer to maternal.momOnContainer
     }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() },
-        shape = RoundedCornerShape(18.dp),
+            .bouncyPress(pressedScale = 0.97f, onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (maternal.isDark) 0.dp else 1.5.dp)
     ) {
         val isCatalogPhoto = product.photoBase64.isNotBlank() && product.photoBase64 != product.rawPhotoBase64
         val isVenezuelan = product.countryVariant.contains("Venezuela", ignoreCase = true)
 
         Column(modifier = Modifier.fillMaxWidth()) {
-            // 1. Miniatura de la Foto del Producto (Estilo Catálogo E-Commerce) o Ícono de Categoría
+            // 1. Miniatura de la Foto del Producto (limpia en Claro y suave en Noche AMOLED)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(125.dp)
-                    .background(Color.White)
-                    .border(
-                        BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-                    ),
+                    .height(128.dp)
+                    .background(if (thumbBitmap != null) Color.White else maternal.photoFrameBg),
                 contentAlignment = Alignment.Center
             ) {
                 if (thumbBitmap != null) {
@@ -922,14 +858,14 @@ fun ProductMosaicTile(
                     )
 
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = badgeColor.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(999.dp),
+                        color = badgeBg,
                         onClick = onStatusToggle
                     ) {
                         Text(
                             text = product.status.label,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            color = badgeText,
                             fontWeight = FontWeight.Bold,
                             fontSize = 10.sp,
                             softWrap = false,
@@ -947,21 +883,21 @@ fun ProductMosaicTile(
                     if (product.hasReferencePrice) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = Color(0xFFE8F5E9)
+                            color = maternal.successBg
                         ) {
                             Text(
-                                text = "🏷️ $${String.format(java.util.Locale.US, "%.2f", product.referencePriceUsd)}",
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                                color = Color(0xFF2E7D32),
+                                text = "$${String.format(java.util.Locale.US, "%.2f", product.referencePriceUsd)}",
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                color = maternal.successText,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp
                             )
                         }
                     } else {
                         Text(
-                            text = "🏷️ Sin precio",
+                            text = "Sin precio ref.",
                             fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                             fontWeight = FontWeight.Medium
                         )
                     }
@@ -1008,39 +944,39 @@ fun ProductMosaicTile(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
+                                shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier
-                                    .size(22.dp)
+                                    .size(24.dp)
                                     .clickable(enabled = product.packageCount > 1) {
                                         onPackageCountChange(product.packageCount - 1)
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = "-",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (product.packageCount > 1) MaterialTheme.colorScheme.primary else Color.Gray
+                                    Icon(
+                                        imageVector = Icons.Rounded.Remove,
+                                        contentDescription = "Quitar paquete",
+                                        tint = if (product.packageCount > 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
                             }
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
+                                shape = CircleShape,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier
-                                    .size(22.dp)
+                                    .size(24.dp)
                                     .clickable {
                                         onPackageCountChange(product.packageCount + 1)
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = "+",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = "Sumar paquete",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
                             }

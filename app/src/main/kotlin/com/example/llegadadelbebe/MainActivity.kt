@@ -14,11 +14,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.example.llegadadelbebe.core.storage.LocalPreferences
 import com.example.llegadadelbebe.ui.theme.LlegadaDelBebeTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
 
         // Optimización Display Cutout para Oppo Reno 12F (ColorOS) y Redmi Note 13 Pro+ (HyperOS)
@@ -30,6 +32,10 @@ class MainActivity : ComponentActivity() {
         val localPreferences = LocalPreferences(this)
 
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+
         setContent {
             var themeMode by remember { mutableStateOf(localPreferences.getThemeMode()) }
 

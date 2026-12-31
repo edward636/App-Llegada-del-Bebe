@@ -23,10 +23,29 @@ class LocalPreferences(context: Context) {
         Context.MODE_PRIVATE
     )
 
-    fun getBabyName(): String = prefs.getString(KEY_BABY_NAME, "Nuestro Niño") ?: "Nuestro Niño"
+    fun getBabyName(): String {
+        val migrated = prefs.getBoolean(KEY_BABY_NAME_ETHAN_MIGRATED, false)
+        val stored = prefs.getString(KEY_BABY_NAME, null)?.trim()
+        if (!migrated) {
+            val shouldMigrate = stored.isNullOrBlank() ||
+                stored.equals("Nuestro Niño", ignoreCase = true) ||
+                stored.equals("Nuestro Bebé", ignoreCase = true) ||
+                stored.equals("Nuestro Bebe", ignoreCase = true)
+            val resolved = if (shouldMigrate) DEFAULT_BABY_NAME else stored
+            prefs.edit()
+                .putString(KEY_BABY_NAME, resolved)
+                .putBoolean(KEY_BABY_NAME_ETHAN_MIGRATED, true)
+                .apply()
+            return resolved
+        }
+        return stored.takeUnless { it.isNullOrBlank() } ?: DEFAULT_BABY_NAME
+    }
 
     fun saveBabyName(name: String) {
-        prefs.edit().putString(KEY_BABY_NAME, name.trim().ifBlank { "Nuestro Niño" }).apply()
+        prefs.edit()
+            .putString(KEY_BABY_NAME, name.trim().ifBlank { DEFAULT_BABY_NAME })
+            .putBoolean(KEY_BABY_NAME_ETHAN_MIGRATED, true)
+            .apply()
     }
 
     fun getLmpDate(): LocalDate {
@@ -412,6 +431,14 @@ class LocalPreferences(context: Context) {
         prefs.edit().putStringSet(KEY_DELETED_STORE_IDS, current).apply()
     }
 
+    fun recordDeletedStoreIds(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val current = getDeletedStoreIds().toMutableSet()
+        if (current.addAll(ids)) {
+            prefs.edit().putStringSet(KEY_DELETED_STORE_IDS, current).apply()
+        }
+    }
+
     fun saveAllKnownStores(stores: List<com.example.llegadadelbebe.domain.model.KnownStoreLocation>) {
         try {
             val json = knownStoresToJson(stores)
@@ -752,9 +779,11 @@ class LocalPreferences(context: Context) {
     }
 
     companion object {
+        const val DEFAULT_BABY_NAME = "Ethan Eduardo"
         val DEFAULT_LMP_DATE: LocalDate = LocalDate.of(2026, 6, 5) // FUR oficial 05/06/2026 (Edward & Britney)
         private const val PREFS_NAME = "llegada_del_bebe_prefs"
         private const val KEY_BABY_NAME = "baby_name"
+        private const val KEY_BABY_NAME_ETHAN_MIGRATED = "baby_name_ethan_eduardo_v1"
         private const val KEY_LMP_EPOCH_DAY = "lmp_epoch_day"
         private const val KEY_LMP_INITIALIZED_V3 = "lmp_initialized_v3_fixed"
         private const val KEY_ACTIVE_USER = "active_user"

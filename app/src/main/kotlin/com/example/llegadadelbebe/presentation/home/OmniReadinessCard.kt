@@ -4,7 +4,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,16 +18,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,154 +45,168 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.llegadadelbebe.domain.usecase.OmniDashboardSnapshot
 import com.example.llegadadelbebe.core.ui.FormattedMarkdownText
+import com.example.llegadadelbebe.core.ui.MaternalCard
+import com.example.llegadadelbebe.domain.usecase.OmniDashboardSnapshot
+import com.example.llegadadelbebe.ui.theme.LocalMaternalColors
 
 /**
- * Tablero 360° del Índice de Preparación Familiar y Diagnóstico Integral con Gemini.
+ * Resumen humanizado de los Preparativos del Nido:
+ * Unifica el progreso de compras, maleta, cuidado de mamá y consejo IA de Gemini.
  */
 @Composable
 fun OmniReadinessCard(
+    babyName: String = "Ethan Eduardo",
     snapshot: OmniDashboardSnapshot,
+    inventoryTotal: Int = 0,
+    inventoryPurchased: Int = 0,
+    inventoryPending: Int = 0,
     isGeneratingReport: Boolean,
     reportText: String?,
     onGenerateReport: () -> Unit,
+    onOpenInventory: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val maternal = LocalMaternalColors.current
     var showReportDialog by remember { mutableStateOf(false) }
 
     val animatedScore by animateFloatAsState(
-        targetValue = snapshot.readinessScorePercent / 100f,
+        targetValue = (snapshot.readinessScorePercent / 100f).coerceIn(0f, 1f),
         animationSpec = spring(stiffness = Spring.StiffnessLow),
         label = "readiness_score"
     )
 
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+    MaternalCard(modifier = modifier, verticalSpacing = 14.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "🎯 Control Perfecto 360°",
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 17.sp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "Índice de preparación para el parto y el bebé",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                // Anillo de progreso con porcentaje
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(54.dp)) {
-                    CircularProgressIndicator(
-                        progress = { animatedScore },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                        strokeWidth = 5.dp
-                    )
-                    Text(
-                        text = "${snapshot.readinessScorePercent}%",
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Preparativos del Nido",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Todo lo que vamos alistando para $babyName",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
-            // Desglose de los 3 pilares
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PillarProgressRow(
-                    label = "📦 Inventario Clínico",
-                    percent = snapshot.inventoryScorePercent,
-                    color = MaterialTheme.colorScheme.primary
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(54.dp)) {
+                CircularProgressIndicator(
+                    progress = { animatedScore },
+                    modifier = Modifier.size(54.dp),
+                    color = MaterialTheme.colorScheme.secondary,
+                    trackColor = MaterialTheme.colorScheme.secondaryContainer,
+                    strokeWidth = 5.dp
                 )
-                PillarProgressRow(
-                    label = "🎒 Maleta Clínica (${snapshot.hospitalBagCheckedCount}/${snapshot.hospitalBagTotalCount})",
-                    percent = snapshot.hospitalBagScorePercent,
+                Text(
+                    text = "${snapshot.readinessScorePercent}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.secondary
                 )
-                PillarProgressRow(
-                    label = "💊 Adherencia a Vitaminas de Britney",
-                    percent = snapshot.medicationScorePercent,
-                    color = Color(0xFFF59E0B)
+            }
+        }
+
+        // Pilares con lenguaje cercano y cálido
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PillarProgressRow(
+                label = "Cuarto y ropita ($inventoryPurchased de $inventoryTotal listos)",
+                percent = snapshot.inventoryScorePercent,
+                color = MaterialTheme.colorScheme.primary
+            )
+            PillarProgressRow(
+                label = "Maleta de la clínica (${snapshot.hospitalBagCheckedCount}/${snapshot.hospitalBagTotalCount})",
+                percent = snapshot.hospitalBagScorePercent,
+                color = MaterialTheme.colorScheme.secondary
+            )
+            PillarProgressRow(
+                label = "Cuidado de mamá",
+                percent = snapshot.medicationScorePercent,
+                color = maternal.momAccent
+            )
+        }
+
+        // Pendiente sugerido (suave y discreto, no alarmista)
+        if (snapshot.criticalDeficits.isNotEmpty() || inventoryPending > 0) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = maternal.warningBg,
+                border = BorderStroke(1.dp, maternal.warningBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = snapshot.criticalDeficits.firstOrNull()?.let { "Próximo pendiente: $it" }
+                        ?: "Quedan $inventoryPending artículos por marcar como listos.",
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = maternal.warningText,
+                    fontWeight = FontWeight.Medium
                 )
             }
+        }
 
-            // Alertas de déficits si existen
-            if (snapshot.criticalDeficits.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.3f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = "⚠️ Pendientes críticos recomendados:",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                        snapshot.criticalDeficits.take(3).forEach { deficit ->
-                            Text(
-                                text = "• $deficit",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedButton(
+                onClick = onOpenInventory,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.weight(0.9f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Inventory2,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Inventario", maxLines = 1, style = MaterialTheme.typography.labelMedium)
             }
 
-            // Botón de Diagnóstico Integral IA
             Button(
                 onClick = {
                     onGenerateReport()
                     showReportDialog = true
                 },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(999.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
                 ),
-                enabled = !isGeneratingReport
+                enabled = !isGeneratingReport,
+                modifier = Modifier.weight(1.25f)
             ) {
                 if (isGeneratingReport) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = Color.White
+                        color = MaterialTheme.colorScheme.onPrimary
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Generando Diagnóstico con Gemini...")
                 } else {
-                    Text(
-                        text = "✨ Generar Diagnóstico Integral 360° con IA",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isGeneratingReport) "Pensando..." else "Consejo con IA",
+                    maxLines = 1,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
 
-    // Diálogo del Reporte Ejecutivo IA
     if (showReportDialog && (reportText != null || isGeneratingReport)) {
         Dialog(
             onDismissRequest = { showReportDialog = false },
@@ -198,8 +214,8 @@ fun OmniReadinessCard(
         ) {
             Surface(
                 modifier = Modifier
-                    .fillMaxWidth(0.94f)
-                    .clip(RoundedCornerShape(22.dp)),
+                    .fillMaxWidth(0.92f)
+                    .clip(RoundedCornerShape(26.dp)),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
@@ -210,10 +226,11 @@ fun OmniReadinessCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "🩺 Diagnóstico Integral 360°",
+                            text = "Consejo integral para $babyName",
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 17.sp,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
                         )
                         Surface(
                             shape = CircleShape,
@@ -222,18 +239,23 @@ fun OmniReadinessCard(
                             modifier = Modifier.size(32.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Text("✕", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Cerrar",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     if (isGeneratingReport) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(200.dp),
+                                .height(180.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(
@@ -242,7 +264,7 @@ fun OmniReadinessCard(
                             ) {
                                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                                 Text(
-                                    text = "Consultando a Gemini 3.8 Flash...",
+                                    text = "Revisando el avance con Gemini...",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -274,32 +296,37 @@ private fun PillarProgressRow(
     percent: Int,
     color: Color
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    val animated by animateFloatAsState(
+        targetValue = (percent / 100f).coerceIn(0f, 1f),
+        animationSpec = spring(stiffness = Spring.StiffnessLow),
+        label = "pillar_progress"
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = label,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
                 text = "$percent%",
-                fontSize = 11.sp,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 color = color
             )
         }
         LinearProgressIndicator(
-            progress = { percent / 100f },
+            progress = { animated },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(6.dp)
-                .clip(RoundedCornerShape(3.dp)),
+                .clip(RoundedCornerShape(999.dp)),
             color = color,
-            trackColor = color.copy(alpha = 0.2f)
+            trackColor = color.copy(alpha = 0.18f)
         )
     }
 }

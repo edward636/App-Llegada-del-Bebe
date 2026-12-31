@@ -41,21 +41,37 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Medication
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.example.llegadadelbebe.core.ui.MaternalAlertKind
+import com.example.llegadadelbebe.core.ui.MaternalCard
+import com.example.llegadadelbebe.core.ui.MaternalDismissibleAlert
+import com.example.llegadadelbebe.core.ui.MaternalEmptyState
+import com.example.llegadadelbebe.core.ui.MaternalSpeedDialFab
+import com.example.llegadadelbebe.core.ui.MaternalTimeBucket
+import com.example.llegadadelbebe.core.ui.MaternalTopBar
+import com.example.llegadadelbebe.core.ui.classifyMedicationTimeBucket
+import com.example.llegadadelbebe.ui.theme.LocalMaternalColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -205,274 +221,183 @@ fun PrenatalMedicationsScreen(
         }
     }
 
+    val maternal = LocalMaternalColors.current
+    val isMomActive = activeUser.contains("Mamá", ignoreCase = true)
+    val groupedMedications = remember(medications) {
+        medications
+            .sortedBy { it.scheduleTimes.firstOrNull() ?: "08:00" }
+            .groupBy { classifyMedicationTimeBucket(it.scheduleTimes.firstOrNull() ?: "08:00") }
+            .toSortedMap(compareBy { it.sortOrder })
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing)
             .background(MaterialTheme.colorScheme.background)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 18.dp, vertical = 10.dp)
-        ) {
-            // Cabecera superior
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                IconButton(onClick = onBack) {
-                    Text("←", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                }
-
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "💊 Vitaminas de Britney",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "Alarmas y tomas duales (Britney & Edward)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    IconButton(
+        Column(modifier = Modifier.fillMaxSize()) {
+            MaternalTopBar(
+                title = "Vitaminas de Britney",
+                subtitle = "Tomas sincronizadas · ${if (isMomActive) "Mamá Britney" else "Papá Edward"}",
+                onBack = onBack,
+                actions = {
+                    Surface(
                         onClick = { viewModel.syncWithCloud(forceUpload = true) },
-                        modifier = Modifier.size(36.dp)
+                        shape = CircleShape,
+                        color = if (cloudSyncOk) maternal.successBg else maternal.warningBg,
+                        border = BorderStroke(1.dp, if (cloudSyncOk) maternal.successBorder else maternal.warningBorder),
+                        modifier = Modifier.size(38.dp)
                     ) {
-                        if (isSyncing) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        } else if (cloudSyncOk) {
-                            Text("☁️", fontSize = 16.sp)
-                        } else {
-                            Text("⚠️", fontSize = 16.sp)
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isSyncing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = if (cloudSyncOk) maternal.successText else maternal.warningText
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (cloudSyncOk) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                                    contentDescription = if (cloudSyncOk) "Sincronizado" else "Sin conexión",
+                                    tint = if (cloudSyncOk) maternal.successText else maternal.warningText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
-
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-                    ) {
-                        Text(
-                            text = if (activeUser.contains("Mamá", ignoreCase = true)) "🌸 Mamá" else "💙 Papá",
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
                 }
-            }
+            )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AdherenceHeroCard(adherence = adherence)
 
-            // Tarjeta Hero con Micro-animación de Adherencia
-            AdherenceHeroCard(adherence = adherence)
+                // Banner Clínico de Advertencia de Horarios (100% adaptable AMOLED + cerrable con ✕)
+                MaternalDismissibleAlert(
+                    visible = scheduleConflicts.isNotEmpty() && dismissedConflictSignature != currentConflictSignature,
+                    title = "Espaciado sugerido (${scheduleConflicts.size})",
+                    message = "",
+                    details = scheduleConflicts.map { it.description },
+                    kind = MaternalAlertKind.WARNING,
+                    onDismiss = { dismissedConflictSignature = currentConflictSignature }
+                )
 
-            // Banner Clínico de Advertencia de Horarios e Interacciones Médicas (cerrable con ✕)
-            if (scheduleConflicts.isNotEmpty() && dismissedConflictSignature != currentConflictSignature) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)),
-                    border = BorderStroke(1.5.dp, Color(0xFFFFB74D))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                if (isAnalyzing) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("⚠️", fontSize = 18.sp)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Advertencia de Espaciado en Horarios (${scheduleConflicts.size})",
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.sp,
-                                    color = Color(0xFFE65100)
-                                )
-                            }
-                            IconButton(
-                                onClick = { dismissedConflictSignature = currentConflictSignature },
-                                modifier = Modifier.size(26.dp)
-                            ) {
-                                Text(
-                                    text = "✕",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFE65100)
-                                )
-                            }
-                        }
-                        scheduleConflicts.forEach { conflict ->
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             Text(
-                                text = "• ${conflict.description}",
-                                fontSize = 11.sp,
-                                color = Color(0xFFBF360C),
-                                lineHeight = 15.sp
+                                text = "Gemini está leyendo la caja de la vitamina...",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         }
                     }
                 }
-            }
 
-            if (isAnalyzing) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                MaternalDismissibleAlert(
+                    visible = analysisErrorMessage.isNotBlank(),
+                    message = analysisErrorMessage,
+                    kind = MaternalAlertKind.DANGER,
+                    onDismiss = { analysisErrorMessage = "" }
+                )
+
+                if (medications.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text(
-                            text = "Gemini analiza la caja de pastillas/récipe...",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold
+                        MaternalEmptyState(
+                            title = "Aún no hay vitaminas",
+                            subtitle = "Toca el botón + para escanear una caja con cámara o agregarla manualmente.",
+                            actionLabel = "Escanear caja",
+                            onAction = launchCameraSafe
                         )
                     }
-                }
-            }
-
-            if (analysisErrorMessage.isNotBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(top = 2.dp, bottom = 96.dp)
                     ) {
-                        Text(
-                            text = "⚠️ $analysisErrorMessage",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = { analysisErrorMessage = "" }, modifier = Modifier.size(24.dp)) {
-                            Text("✕", fontSize = 12.sp)
+                        groupedMedications.forEach { (bucket, bucketMeds) ->
+                            item(key = "header_${bucket.name}", contentType = "time_header") {
+                                val (bucketIcon, bucketColor) = when (bucket) {
+                                    MaternalTimeBucket.MORNING -> Icons.Rounded.WbTwilight to maternal.warningText
+                                    MaternalTimeBucket.AFTERNOON -> Icons.Rounded.WbSunny to MaterialTheme.colorScheme.primary
+                                    MaternalTimeBucket.NIGHT -> Icons.Rounded.Bedtime to maternal.momAccent
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = bucketIcon,
+                                        contentDescription = null,
+                                        tint = bucketColor,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = bucket.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            items(
+                                items = bucketMeds,
+                                key = { it.id },
+                                contentType = { "medication_card" }
+                            ) { med ->
+                                MedicationCard(
+                                    med = med,
+                                    activeUser = activeUser,
+                                    onMarkTaken = { viewModel.markMedicationAsTaken(med.id) },
+                                    onEdit = {
+                                        selectedMedForEdit = med
+                                        showEditorDialog = true
+                                    },
+                                    onDelete = { viewModel.deleteMedication(med.id) }
+                                )
+                            }
                         }
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Lista de Medicamentos
-            if (medications.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("💊", fontSize = 48.sp)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "No hay vitaminas registradas aún.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Toma una foto a la caja con la cámara para auto-registrarla con IA.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 80.dp)
-                ) {
-                    items(medications, key = { it.id }) { med ->
-                        MedicationCard(
-                            med = med,
-                            activeUser = activeUser,
-                            onMarkTaken = { viewModel.markMedicationAsTaken(med.id) },
-                            onEdit = {
-                                selectedMedForEdit = med
-                                showEditorDialog = true
-                            },
-                            onDelete = { viewModel.deleteMedication(med.id) }
-                        )
-                    }
-                }
-            }
         }
 
-        // Botones Flotantes Compactos de solo icono para Escanear (Cámara / Galería) y Registro Manual
-        Column(
+        // Speed Dial FAB compacto de solo ícono (sin texto largo)
+        MaternalSpeedDialFab(
+            onCameraClick = launchCameraSafe,
+            onGalleryClick = { galleryLauncher.launch("image/*") },
+            onManualClick = {
+                selectedMedForEdit = null
+                showEditorDialog = true
+            },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.End
-        ) {
-            FloatingActionButton(
-                onClick = launchCameraSafe,
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = Color.White,
-                shape = CircleShape,
-                modifier = Modifier
-                    .size(48.dp)
-                    .bouncyPress()
-            ) {
-                Text("📷", fontSize = 20.sp)
-            }
-
-            FloatingActionButton(
-                onClick = { galleryLauncher.launch("image/*") },
-                containerColor = MaterialTheme.colorScheme.tertiary,
-                contentColor = Color.White,
-                shape = CircleShape,
-                modifier = Modifier
-                    .size(48.dp)
-                    .bouncyPress()
-            ) {
-                Text("🖼️", fontSize = 20.sp)
-            }
-
-            FloatingActionButton(
-                onClick = {
-                    selectedMedForEdit = null
-                    showEditorDialog = true
-                },
-                containerColor = MaterialTheme.colorScheme.secondary,
-                contentColor = Color.White,
-                shape = CircleShape,
-                modifier = Modifier
-                    .size(48.dp)
-                    .bouncyPress()
-            ) {
-                Text("➕", fontSize = 20.sp)
-            }
-        }
+                .padding(end = 18.dp, bottom = 18.dp)
+        )
     }
 
     if (showEditorDialog) {
@@ -502,104 +427,89 @@ fun PrenatalMedicationsScreen(
 
 @Composable
 fun AdherenceHeroCard(adherence: MedicationAdherenceSummary) {
+    val maternal = LocalMaternalColors.current
     val animatedProgress by animateFloatAsState(
         targetValue = adherence.adherencePercent,
         animationSpec = spring(stiffness = Spring.StiffnessLow),
         label = "adherence_progress"
     )
+    var isLowStockWarningDismissed by remember(adherence.lowStockCount) { mutableStateOf(false) }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    MaternalCard(
+        containerColor = if (adherence.isFullyCompletedToday) maternal.successBg else MaterialTheme.colorScheme.surface,
+        borderColor = if (adherence.isFullyCompletedToday) maternal.successBorder else MaterialTheme.colorScheme.outlineVariant,
+        contentPadding = 16.dp,
+        verticalSpacing = 10.dp
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("🌿", fontSize = 22.sp)
-                    Column {
-                        Text(
-                            text = if (adherence.isFullyCompletedToday) "¡Tomas de hoy completadas! 🎉" else "Progreso de Vitaminas Hoy",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = if (adherence.isFullyCompletedToday) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "${adherence.takenTodayCount} de ${adherence.totalMedications} tomas realizadas",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                Surface(
+                    shape = CircleShape,
+                    color = if (adherence.isFullyCompletedToday) maternal.successBorder.copy(alpha = 0.25f) else maternal.momContainer,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (adherence.isFullyCompletedToday) Icons.Rounded.CheckCircle else Icons.Rounded.Medication,
+                            contentDescription = null,
+                            tint = if (adherence.isFullyCompletedToday) maternal.successText else maternal.momAccent,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
-
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (adherence.isFullyCompletedToday) Color(0xFF2E7D32).copy(alpha = 0.12f) else MaterialTheme.colorScheme.primaryContainer
-                ) {
+                Column {
                     Text(
-                        text = "${(animatedProgress * 100).toInt()}%",
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 14.sp,
-                        color = if (adherence.isFullyCompletedToday) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary
+                        text = if (adherence.isFullyCompletedToday) "¡Tomas de hoy completas!" else "Cuidado diario de Britney",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (adherence.isFullyCompletedToday) maternal.successText else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "${adherence.takenTodayCount} de ${adherence.totalMedications} vitaminas tomadas hoy",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (adherence.isFullyCompletedToday) maternal.successText.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            LinearProgressIndicator(
-                progress = { animatedProgress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp)),
-                color = if (adherence.isFullyCompletedToday) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-
-            // Alerta si hay medicamentos con bajo stock (cerrable con ✕)
-            var isLowStockWarningDismissed by remember(adherence.lowStockCount) { mutableStateOf(false) }
-            if (adherence.lowStockCount > 0 && !isLowStockWarningDismissed) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFFFFF3E0),
-                    border = BorderStroke(1.dp, Color(0xFFFFB74D)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("⚠️", fontSize = 14.sp)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Hay ${adherence.lowStockCount} vitamina(s) por agotarse (quedan ≤ 5 pastillas).",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFE65100)
-                            )
-                        }
-                        IconButton(
-                            onClick = { isLowStockWarningDismissed = true },
-                            modifier = Modifier.size(22.dp)
-                        ) {
-                            Text("✕", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFE65100))
-                        }
-                    }
-                }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (adherence.isFullyCompletedToday) maternal.successBorder.copy(alpha = 0.22f) else MaterialTheme.colorScheme.secondaryContainer
+            ) {
+                Text(
+                    text = "${(animatedProgress * 100).toInt()}%",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (adherence.isFullyCompletedToday) maternal.successText else MaterialTheme.colorScheme.onSecondaryContainer
+                )
             }
         }
+
+        LinearProgressIndicator(
+            progress = { animatedProgress },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(7.dp)
+                .clip(RoundedCornerShape(999.dp)),
+            color = if (adherence.isFullyCompletedToday) maternal.successText else MaterialTheme.colorScheme.secondary,
+            trackColor = if (adherence.isFullyCompletedToday) maternal.successBorder.copy(alpha = 0.3f) else MaterialTheme.colorScheme.secondaryContainer
+        )
+
+        MaternalDismissibleAlert(
+            visible = adherence.lowStockCount > 0 && !isLowStockWarningDismissed,
+            message = "Hay ${adherence.lowStockCount} vitamina(s) por agotarse (quedan ≤ 5 pastillas).",
+            kind = MaternalAlertKind.WARNING,
+            onDismiss = { isLowStockWarningDismissed = true }
+        )
     }
 }
 
@@ -611,29 +521,24 @@ fun MedicationCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val maternal = LocalMaternalColors.current
     val isTaken = med.isTakenToday
     val isMom = activeUser.contains("Mamá", ignoreCase = true)
-
-    val scaleAnim by animateFloatAsState(
-        targetValue = if (isTaken) 1.0f else 1.02f,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "med_card_scale"
-    )
+    var isClinicalWarningDismissed by remember(med.id, med.clinicalWarnings) { mutableStateOf(false) }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .scale(scaleAnim)
-            .clickable { onEdit() },
-        shape = RoundedCornerShape(18.dp),
+            .bouncyPress(pressedScale = 0.98f, onClick = onEdit),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isTaken) Color(0xFFF1F8E9) else MaterialTheme.colorScheme.surface
+            containerColor = if (isTaken) maternal.successBg else MaterialTheme.colorScheme.surface
         ),
         border = BorderStroke(
             1.dp,
-            if (isTaken) Color(0xFF81C784) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            if (isTaken) maternal.successBorder else MaterialTheme.colorScheme.outlineVariant
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isTaken) 0.dp else 2.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isTaken || maternal.isDark) 0.dp else 1.5.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -641,144 +546,134 @@ fun MedicationCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isTaken) Color(0xFF2E7D32).copy(alpha = 0.15f) else MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(38.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isTaken) maternal.successBorder.copy(alpha = 0.25f) else maternal.momContainer,
+                        modifier = Modifier.size(40.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text(if (isTaken) "✅" else "💊", fontSize = 18.sp)
+                            Icon(
+                                imageVector = if (isTaken) Icons.Rounded.CheckCircle else Icons.Rounded.Medication,
+                                contentDescription = null,
+                                tint = if (isTaken) maternal.successText else maternal.momAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
-
-                    Spacer(modifier = Modifier.width(10.dp))
 
                     Column {
                         Text(
                             text = med.name,
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = if (isTaken) Color(0xFF1B5E20) else MaterialTheme.colorScheme.onSurface
+                            color = if (isTaken) maternal.successText else MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "${med.activeIngredient.ifBlank { med.name }} • ${med.dose}",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "${med.activeIngredient.ifBlank { med.name }} · ${med.dose}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant
                     ) {
-                        Text(
-                            text = "⏰ ${med.scheduleTimes.joinToString(", ")}",
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
-                        Text("🗑️", fontSize = 12.sp)
-                    }
-                }
-            }
-
-            // Indicaciones de Comidas & Advertencias Clínicas
-            if (med.foodInstructions.isNotBlank()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("🍽️", fontSize = 12.sp)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = med.foodInstructions,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            var isClinicalWarningDismissed by remember(med.id, med.clinicalWarnings) { mutableStateOf(false) }
-            if (med.clinicalWarnings.isNotBlank() && !isClinicalWarningDismissed) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color(0xFFFFEBEE),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "⚠️ ${med.clinicalWarnings}",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFC62828),
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = { isClinicalWarningDismissed = true },
-                            modifier = Modifier.size(20.dp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(12.dp)
+                            )
                             Text(
-                                text = "✕",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFC62828)
+                                text = med.scheduleTimes.joinToString(", "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
+
+                    IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Eliminar vitamina",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
-            // Pie de la tarjeta: Botón de Toma & Stock Restante
+            if (med.foodInstructions.isNotBlank()) {
+                Text(
+                    text = med.foodInstructions,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            MaternalDismissibleAlert(
+                visible = med.clinicalWarnings.isNotBlank() && !isClinicalWarningDismissed,
+                message = med.clinicalWarnings,
+                kind = MaternalAlertKind.DANGER,
+                onDismiss = { isClinicalWarningDismissed = true }
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Stock restante
                 Text(
-                    text = if (med.isOutOfStock) "❌ Agotada" else "📦 ${med.pillsRemaining} pastillas (~${med.daysOfSupplyRemaining} d)",
-                    fontSize = 11.sp,
+                    text = if (med.isOutOfStock) "Agotada" else "${med.pillsRemaining} pastillas (~${med.daysOfSupplyRemaining} días)",
+                    style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium,
-                    color = if (med.isLowStock || med.isOutOfStock) Color(0xFFD32F2F) else MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (med.isLowStock || med.isOutOfStock) maternal.dangerText else MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                // Botón interactivo de toma
                 if (isTaken) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color(0xFF2E7D32).copy(alpha = 0.15f)
+                        shape = RoundedCornerShape(999.dp),
+                        color = maternal.successBorder.copy(alpha = 0.22f)
                     ) {
                         Text(
-                            text = "✅ Tomada hoy (${med.lastTakenTime})",
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            fontSize = 11.sp,
+                            text = "Tomada ${med.lastTakenTime}",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF1B5E20)
+                            color = maternal.successText
                         )
                     }
                 } else {
                     Button(
                         onClick = onMarkTaken,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary
+                            containerColor = MaterialTheme.colorScheme.secondary,
+                            contentColor = MaterialTheme.colorScheme.onSecondary
                         ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.height(34.dp)
                     ) {
                         Text(
-                            text = if (isMom) "✅ Ya me la tomé" else "✅ Confirmar toma",
-                            fontSize = 11.sp,
+                            text = if (isMom) "Ya me la tomé" else "Confirmar toma",
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -907,13 +802,14 @@ fun MedicationEditorDialog(
                 }
 
                 // Alerta interactiva de conflicto horario y farmacológico en vivo (cerrable con ✕)
+                val maternalDialog = LocalMaternalColors.current
                 var isDialogConflictDismissed by remember(timeText, name) { mutableStateOf(false) }
                 if (activeConflicts.isNotEmpty() && !isDialogConflictDismissed) {
                     activeConflicts.forEach { conflict ->
                         val (bgColor, bdrColor, txtColor) = when (conflict.severity) {
-                            ConflictSeverity.WARNING -> Triple(Color(0xFFFFEBEE), Color(0xFFEF5350), Color(0xFFC62828))
-                            ConflictSeverity.CAUTION -> Triple(Color(0xFFFFF8E1), Color(0xFFFFB74D), Color(0xFFE65100))
-                            ConflictSeverity.INFO -> Triple(Color(0xFFE3F2FD), Color(0xFF90CAF9), Color(0xFF0D47A1))
+                            ConflictSeverity.WARNING -> Triple(maternalDialog.dangerBg, maternalDialog.dangerBorder, maternalDialog.dangerText)
+                            ConflictSeverity.CAUTION -> Triple(maternalDialog.warningBg, maternalDialog.warningBorder, maternalDialog.warningText)
+                            ConflictSeverity.INFO -> Triple(maternalDialog.infoBg, maternalDialog.infoBorder, maternalDialog.infoText)
                         }
                         Surface(
                             shape = RoundedCornerShape(10.dp),

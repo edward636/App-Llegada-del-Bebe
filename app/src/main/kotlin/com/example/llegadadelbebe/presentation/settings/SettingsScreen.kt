@@ -19,20 +19,23 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import com.example.llegadadelbebe.core.ui.MaternalTopBar
+import com.example.llegadadelbebe.ui.theme.LocalMaternalColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -77,7 +80,8 @@ fun SettingsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
-    var name by remember { mutableStateOf(babyName.ifBlank { "Nuestro Bebé" }) }
+    val maternal = LocalMaternalColors.current
+    var name by remember { mutableStateOf(babyName.ifBlank { "Ethan Eduardo" }) }
     var lmpDate by remember { mutableStateOf(currentLmp) }
     var selectedUser by remember { mutableStateOf(currentUser.ifBlank { "Papá (Edward)" }) }
 
@@ -114,39 +118,13 @@ fun SettingsScreen(
     }
 
     Scaffold(
-        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "Ajustes del Bebé ⚙️💙",
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                navigationIcon = {
-                    Surface(
-                        onClick = onBack,
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier
-                            .padding(start = 12.dp)
-                            .size(42.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "←",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
+            MaternalTopBar(
+                title = "Ajustes del Nido",
+                subtitle = "Perfil, tema y actualizaciones",
+                onBack = onBack
             )
         }
     ) { innerPadding ->
@@ -180,40 +158,70 @@ fun SettingsScreen(
                     )
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
+                        val isDadSelected = selectedUser.contains("Papá")
+                        val isMomSelected = selectedUser.contains("Mamá")
+                        Surface(
                             onClick = {
                                 selectedUser = "Papá (Edward)"
                                 onSaveBabySettings(name, lmpDate, selectedUser)
                             },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (selectedUser.contains("Papá")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isDadSelected) maternal.dadContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                width = if (isDadSelected) 2.dp else 1.dp,
+                                color = if (isDadSelected) maternal.dadAccent else MaterialTheme.colorScheme.outlineVariant
                             )
                         ) {
-                            Text(
-                                "💙 Papá (Edward)",
-                                color = if (selectedUser.contains("Papá")) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Papá Edward",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDadSelected) maternal.dadOnContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = if (isDadSelected) "Activo" else "Elegir",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isDadSelected) maternal.dadAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
 
-                        Button(
+                        Surface(
                             onClick = {
                                 selectedUser = "Mamá (Britney)"
                                 onSaveBabySettings(name, lmpDate, selectedUser)
                             },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (selectedUser.contains("Mamá")) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.surfaceVariant
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isMomSelected) maternal.momContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                width = if (isMomSelected) 2.dp else 1.dp,
+                                color = if (isMomSelected) maternal.momAccent else MaterialTheme.colorScheme.outlineVariant
                             )
                         ) {
-                            Text(
-                                "🌸 Mamá (Britney)",
-                                color = if (selectedUser.contains("Mamá")) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Mamá Britney",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isMomSelected) maternal.momOnContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = if (isMomSelected) "Activa" else "Elegir",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isMomSelected) maternal.momAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -352,22 +360,28 @@ fun SettingsScreen(
                     )
 
                     ThemeOptionCard(
-                        title = "🌙 Modo Oscuro AMOLED (Recomendado)",
-                        description = "Negro absoluto #000000 con apagado físico de píxeles para máximo ahorro de batería y contraste perfecto.",
+                        title = "Noche de Cuna AMOLED",
+                        description = "Negro puro #000000 con tarjetas azul noche y acentos suaves para cuidar la vista.",
+                        swatchBg = Color(0xFF000000),
+                        swatchAccent = Color(0xFF63B3ED),
                         isSelected = currentThemeMode == com.example.llegadadelbebe.ui.theme.ThemeModes.AMOLED_DARK,
                         onClick = { onThemeModeChanged(com.example.llegadadelbebe.ui.theme.ThemeModes.AMOLED_DARK) }
                     )
 
                     ThemeOptionCard(
-                        title = "☀️ Modo Día Claro",
-                        description = "Fondo blanco cremoso suave de alta legibilidad para exteriores o luz de día.",
+                        title = "Nido Cálido (Día)",
+                        description = "Fondo crema algodón (#FDFBF7) con acentos cielo, salvia y durazno.",
+                        swatchBg = Color(0xFFFDFBF7),
+                        swatchAccent = Color(0xFF4A90C2),
                         isSelected = currentThemeMode == com.example.llegadadelbebe.ui.theme.ThemeModes.LIGHT,
                         onClick = { onThemeModeChanged(com.example.llegadadelbebe.ui.theme.ThemeModes.LIGHT) }
                     )
 
                     ThemeOptionCard(
-                        title = "⚙️ Automático del Sistema",
-                        description = "Se adapta automáticamente a la configuración de Android de tu teléfono.",
+                        title = "Automático del Sistema",
+                        description = "Cambia solo entre Nido Cálido y Noche de Cuna según Android.",
+                        swatchBg = Color(0xFFE6F2FF),
+                        swatchAccent = Color(0xFF5E9E8F),
                         isSelected = currentThemeMode == com.example.llegadadelbebe.ui.theme.ThemeModes.SYSTEM,
                         onClick = { onThemeModeChanged(com.example.llegadadelbebe.ui.theme.ThemeModes.SYSTEM) }
                     )
@@ -604,17 +618,19 @@ fun StatusChip(label: String, status: String) {
 private fun ThemeOptionCard(
     title: String,
     description: String,
+    swatchBg: Color,
+    swatchAccent: Color,
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
-    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-    val bgColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    val bgColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = bgColor,
         border = BorderStroke(if (isSelected) 2.dp else 1.dp, borderColor)
     ) {
@@ -623,15 +639,25 @@ private fun ThemeOptionCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = if (isSelected) "🔘" else "⚪",
-                fontSize = 18.sp
-            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = swatchBg,
+                border = BorderStroke(1.5.dp, swatchAccent),
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.BottomEnd) {
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 8.dp),
+                        color = swatchAccent,
+                        modifier = Modifier.size(16.dp)
+                    ) {}
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
                     color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                 )
                 Text(
@@ -640,6 +666,12 @@ private fun ThemeOptionCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Icon(
+                imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                contentDescription = null,
+                tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

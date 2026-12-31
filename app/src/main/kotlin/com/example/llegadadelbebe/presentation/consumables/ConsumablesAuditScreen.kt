@@ -33,7 +33,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import com.example.llegadadelbebe.core.ui.MaternalTopBar
+import com.example.llegadadelbebe.ui.theme.LocalMaternalColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,36 +90,13 @@ fun ConsumablesAuditScreen(
     }
 
     Scaffold(
-        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "¿Qué Tenemos y Qué Falta? 📊",
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                navigationIcon = {
-                    Surface(
-                        onClick = onBack,
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier
-                            .padding(start = 12.dp)
-                            .size(42.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "←",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
+            MaternalTopBar(
+                title = "Preparativos y Maleta",
+                subtitle = "En casa, clínica y próximas etapas",
+                onBack = onBack
             )
         }
     ) { innerPadding ->
@@ -128,7 +106,7 @@ fun ConsumablesAuditScreen(
                 .padding(innerPadding)
                 .background(MaterialTheme.colorScheme.background)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 10.dp),
+                .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // =========================================================================
@@ -150,25 +128,28 @@ fun ConsumablesAuditScreen(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
                         selected = selectedSection == 0,
                         onClick = { selectedSection = 0 },
-                        label = { Text("🏡 1. Llegada (Casa)", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
-                        modifier = Modifier.weight(1.1f)
+                        label = { Text("En casa", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1f)
                     )
                     FilterChip(
                         selected = selectedSection == 1,
                         onClick = { selectedSection = 1 },
-                        label = { Text("🏥 2. Maleta Parto", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
-                        modifier = Modifier.weight(1f)
+                        label = { Text("Maleta clínica", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1.2f)
                     )
                     FilterChip(
                         selected = selectedSection == 2,
                         onClick = { selectedSection = 2 },
-                        label = { Text("🚀 3. Posterior", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
-                        modifier = Modifier.weight(0.95f)
+                        label = { Text("Más adelante", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.weight(1.1f)
                     )
                 }
             }
@@ -291,7 +272,7 @@ fun GeneralConsumablesSummaryCard(general: GeneralConsumablesSummary) {
                         text = "Total Pañales en Casa: ${general.totalDiaperPackages} paquetes (${general.totalDiaperUnits} unidades en total)",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF2E7D32)
+                        color = LocalMaternalColors.current.successText
                     )
                 }
             }

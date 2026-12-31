@@ -6,14 +6,33 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.Medication
+import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material.icons.outlined.WorkOutline
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.Medication
+import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.Work
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -192,6 +211,9 @@ fun MainNavigation(
     }
 
     val syncedMedications by medicationsViewModel.medications.collectAsStateWithLifecycle()
+    val pendingMedications = remember(syncedMedications) {
+        syncedMedications.filterNot { it.isTakenToday }
+    }
     LaunchedEffect(syncedMedications) {
         homeViewModel.refreshSnapshot()
     }
@@ -252,6 +274,7 @@ fun MainNavigation(
             if (showBottomBar) {
                 BabyBottomNavigationBar(
                     currentKey = currentKey,
+                    pendingMedicationsCount = pendingMedications.size,
                     onNavigateToTab = { key -> navigateToTab(key) }
                 )
             }
@@ -271,6 +294,10 @@ fun MainNavigation(
                             viewModel = homeViewModel,
                             geminiApiKey = geminiApiKeyState,
                             activeUser = activeUserState,
+                            pendingMedications = pendingMedications,
+                            onQuickTakeMedication = { medId ->
+                                medicationsViewModel.markMedicationAsTaken(medId, activeUserState)
+                            },
                             onNavigateToInventory = { navigateToTab(NavInventory) },
                             onNavigateToConsumables = { navigateToTab(NavConsumables) },
                             onNavigateToSynastry = { backStack.add(NavFamilySynastry) },
@@ -401,49 +428,93 @@ fun MainNavigation(
     }
 }
 
+private data class NavTabItem(
+    val key: NavKey,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val badgeCount: Int = 0
+)
+
 @Composable
 fun BabyBottomNavigationBar(
     currentKey: Any?,
+    pendingMedicationsCount: Int = 0,
     onNavigateToTab: (NavKey) -> Unit
 ) {
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 6.dp
-    ) {
-        val items = listOf(
-            Triple(NavHome, "🏠", "Inicio"),
-            Triple(NavInventory, "📦", "Inventario"),
-            Triple(NavConsumables, "🎒", "Maleta"),
-            Triple(NavMedications, "💊", "Vitaminas"),
-            Triple(NavShoppingRadar, "🛒", "Radar")
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant
         )
-
-        items.forEach { (key, icon, label) ->
-            val isSelected = currentKey == key
-            NavigationBarItem(
-                selected = isSelected,
-                onClick = { onNavigateToTab(key) },
-                icon = {
-                    Text(
-                        text = icon,
-                        fontSize = if (isSelected) 22.sp else 19.sp
-                    )
-                },
-                label = {
-                    Text(
-                        text = label,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                    )
-                },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        NavigationBar(
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp
+        ) {
+            val items = listOf(
+                NavTabItem(NavHome, "Inicio", Icons.Rounded.Home, Icons.Outlined.Home),
+                NavTabItem(NavInventory, "Inventario", Icons.Rounded.Inventory2, Icons.Outlined.Inventory2),
+                NavTabItem(NavConsumables, "Maleta", Icons.Rounded.Work, Icons.Outlined.WorkOutline),
+                NavTabItem(
+                    NavMedications,
+                    "Vitaminas",
+                    Icons.Rounded.Medication,
+                    Icons.Outlined.Medication,
+                    badgeCount = pendingMedicationsCount
+                ),
+                NavTabItem(NavShoppingRadar, "Radar", Icons.Rounded.Storefront, Icons.Outlined.Storefront)
             )
+
+            items.forEach { item ->
+                val isSelected = currentKey == item.key
+                NavigationBarItem(
+                    selected = isSelected,
+                    onClick = { onNavigateToTab(item.key) },
+                    icon = {
+                        if (item.badgeCount > 0) {
+                            BadgedBox(
+                                badge = {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.tertiary,
+                                        contentColor = MaterialTheme.colorScheme.onTertiary
+                                    ) {
+                                        Text(
+                                            text = item.badgeCount.coerceAtMost(9).toString(),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                    contentDescription = item.label
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                contentDescription = item.label
+                            )
+                        }
+                    },
+                    label = {
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                )
+            }
         }
     }
 }
