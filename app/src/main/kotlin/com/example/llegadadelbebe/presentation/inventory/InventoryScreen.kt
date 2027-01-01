@@ -109,7 +109,8 @@ private enum class InventoryPhotoMode {
     BARCODE_ONLY,
     COVER_REPLACE_CONFIRM,
     COVER_REPLACE_DETAIL,
-    COVER_REPLACE_ADD
+    COVER_REPLACE_ADD,
+    GALLERY_ADD_DETAIL
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -137,6 +138,7 @@ fun InventoryScreen(
     var pendingCapturedAttachments by remember { mutableStateOf<List<ScanPhotoAttachment>>(emptyList()) }
     var pendingCoverHighResBase64 by remember { mutableStateOf("") }
     var detailCoverHighResBase64 by remember { mutableStateOf("") }
+    var detailPendingGalleryPhotos by remember { mutableStateOf<List<ScanPhotoAttachment>>(emptyList()) }
     var addDialogPhotoThumb by remember { mutableStateOf("") }
     var addDialogPhotoHighRes by remember { mutableStateOf("") }
     var selectedProductForDetail by remember { mutableStateOf<BabyProduct?>(null) }
@@ -171,11 +173,38 @@ fun InventoryScreen(
                     return@launch
                 }
 
+                if (activeMode == InventoryPhotoMode.GALLERY_ADD_DETAIL) {
+                    val added = mutableListOf<ScanPhotoAttachment>()
+                    for (uri in uris.take(6)) {
+                        val processed = ImageCaptureHelper.processUriInBackground(context, uri) ?: continue
+                        added.add(
+                            ScanPhotoAttachment(
+                                highResBase64 = processed.highResBase64,
+                                thumbBase64 = processed.thumbBase64,
+                                role = ScanPhotoRole.FULL_PRODUCT
+                            )
+                        )
+                    }
+                    if (added.isNotEmpty()) {
+                        detailPendingGalleryPhotos = detailPendingGalleryPhotos + added
+                        syncFeedbackMessage = "✅ ${added.size} foto(s) real(es) añadida(s) a la galería. Toca Guardar y Cerrar para subir a Drive."
+                        syncFeedbackIsError = false
+                    } else {
+                        cameraErrorMessage = "No se pudo procesar la imagen seleccionada para la galería."
+                    }
+                    return@launch
+                }
+
                 if (activeMode == InventoryPhotoMode.COVER_REPLACE_CONFIRM) {
                     val processed = ImageCaptureHelper.processUriInBackground(context, uris.first())
                     val current = geminiProductToConfirm
                     if (processed != null && current != null) {
                         pendingCoverHighResBase64 = processed.highResBase64
+                        pendingCapturedAttachments = pendingCapturedAttachments + ScanPhotoAttachment(
+                            highResBase64 = processed.highResBase64,
+                            thumbBase64 = processed.thumbBase64,
+                            role = ScanPhotoRole.FULL_PRODUCT
+                        )
                         geminiProductToConfirm = current.copy(
                             photoBase64 = processed.thumbBase64,
                             rawPhotoBase64 = processed.thumbBase64,
@@ -195,12 +224,17 @@ fun InventoryScreen(
                     val current = selectedProductForDetail
                     if (processed != null && current != null) {
                         detailCoverHighResBase64 = processed.highResBase64
+                        detailPendingGalleryPhotos = detailPendingGalleryPhotos + ScanPhotoAttachment(
+                            highResBase64 = processed.highResBase64,
+                            thumbBase64 = processed.thumbBase64,
+                            role = ScanPhotoRole.FULL_PRODUCT
+                        )
                         selectedProductForDetail = current.copy(
                             photoBase64 = processed.thumbBase64,
                             rawPhotoBase64 = processed.thumbBase64,
                             photoUrl = ""
                         )
-                        syncFeedbackMessage = "✅ Nueva portada cargada. Toca Guardar Cambios para sincronizar."
+                        syncFeedbackMessage = "✅ Nueva portada cargada. Toca Guardar y Cerrar para sincronizar."
                         syncFeedbackIsError = false
                     } else {
                         cameraErrorMessage = "No se pudo procesar la imagen de portada."
@@ -212,6 +246,14 @@ fun InventoryScreen(
                     val processed = ImageCaptureHelper.processUriInBackground(context, uris.first())
                     val barcode = processed?.let {
                         runCatching { BarcodeScannerHelper.scanBarcode(it.scaledBitmap) }.getOrNull()
+                    }
+                    if (processed != null) {
+                        pendingCapturedAttachments = pendingCapturedAttachments + ScanPhotoAttachment(
+                            highResBase64 = processed.highResBase64,
+                            thumbBase64 = processed.thumbBase64,
+                            detectedBarcode = barcode,
+                            role = ScanPhotoRole.BARCODE
+                        )
                     }
                     if (!barcode.isNullOrBlank()) {
                         val current = geminiProductToConfirm
@@ -242,6 +284,12 @@ fun InventoryScreen(
                     val current = pendingProductMissingInfo ?: geminiProductToConfirm
                     if (processed != null && current != null) {
                         val barcode = runCatching { BarcodeScannerHelper.scanBarcode(processed.scaledBitmap) }.getOrNull()
+                        pendingCapturedAttachments = pendingCapturedAttachments + ScanPhotoAttachment(
+                            highResBase64 = processed.highResBase64,
+                            thumbBase64 = processed.thumbBase64,
+                            detectedBarcode = barcode,
+                            role = ScanPhotoRole.INGREDIENTS
+                        )
                         viewModel.complementProductDetailsWithPhoto(
                             base64Image = processed.highResBase64,
                             existingProduct = current,
@@ -514,7 +562,7 @@ fun InventoryScreen(
                         product = product,
                         onClick = { selectedProductForDetail = product },
                         onPhotoClick = {
-                            if (product.photoBase64.isNotBlank() || product.rawPhotoBase64.isNotBlank()) {
+                            if (product.hasAnyPhoto) {
                                 productForFullscreenPhoto = product
                             } else {
                                 selectedProductForDetail = product
@@ -772,15 +820,28 @@ fun InventoryScreen(
             suggestCoverImprovement = suggestCoverImprovement,
             initialCatalogCandidates = pendingCatalogCandidates,
             originalCoverHighResBase64 = pendingCoverHighResBase64,
+            capturedAttachments = pendingCapturedAttachments,
             onStylizeWithAi = { highResB64, cb ->
                 viewModel.stylizeProductPhotoWithAi(highResB64, cb)
             },
             onMergeWithDuplicate = { existing, addedPacks, scanned ->
-                syncFeedbackMessage = "⏳ Sumando +$addedPacks paquete(s) a '${existing.name}'..."
+                val batchToUpload = pendingCapturedAttachments
+                syncFeedbackMessage = "⏳ Subiendo fotos reales y sumando +$addedPacks paquete(s) a '${existing.name}'..."
                 syncFeedbackIsError = false
-                viewModel.mergeScannedPackages(existing, addedPacks, scanned, googleSheetUrl) { isSuccess ->
+                viewModel.mergeScannedPackagesWithDrivePhotos(
+                    context = context,
+                    existing = existing,
+                    addedPackages = addedPacks,
+                    scannedProduct = scanned,
+                    capturedAttachments = batchToUpload,
+                    googleSheetUrl = googleSheetUrl,
+                    onStatus = { msg ->
+                        syncFeedbackMessage = msg
+                        syncFeedbackIsError = false
+                    }
+                ) { isSuccess ->
                     syncFeedbackMessage = if (isSuccess) {
-                        "✅ Sumados +$addedPacks paquete(s) a '${existing.name}' en Google Sheets"
+                        "✅ Sumados +$addedPacks paquete(s) a '${existing.name}' con fotos reales en Drive"
                     } else {
                         "💾 Sumados +$addedPacks paquete(s) a '${existing.name}' en memoria local"
                     }
@@ -881,9 +942,22 @@ fun InventoryScreen(
     selectedProductForDetail?.let { product ->
         ProductDetailDialog(
             product = product,
+            pendingNewGalleryPhotos = detailPendingGalleryPhotos,
+            onAddGalleryPhotoCamera = {
+                photoTargetMode = InventoryPhotoMode.GALLERY_ADD_DETAIL
+                launchCameraSafe()
+            },
+            onAddGalleryPhotoGallery = {
+                photoTargetMode = InventoryPhotoMode.GALLERY_ADD_DETAIL
+                galleryLauncher.launch("image/*")
+            },
+            onRemovePendingGalleryPhoto = { removeId ->
+                detailPendingGalleryPhotos = detailPendingGalleryPhotos.filterNot { it.id == removeId }
+            },
             onDismiss = {
                 selectedProductForDetail = null
                 detailCoverHighResBase64 = ""
+                detailPendingGalleryPhotos = emptyList()
                 photoTargetMode = InventoryPhotoMode.MULTI_TRAY
             },
             onPickNewCoverCamera = {
@@ -897,8 +971,12 @@ fun InventoryScreen(
             onStylizeWithAi = { highResB64, cb ->
                 viewModel.stylizeProductPhotoWithAi(highResB64, cb)
             },
+            onStylizeUrlWithAi = { imgUrl, cb ->
+                viewModel.stylizeProductPhotoFromUrlWithAi(context, imgUrl, cb)
+            },
             onUpdateProductWithMedia = { updated, selectedCatalogUrl, customCoverHighRes ->
                 val effectiveHighRes = customCoverHighRes.ifBlank { detailCoverHighResBase64 }
+                val pendingGalleryBatch = detailPendingGalleryPhotos
                 syncFeedbackMessage = "⏳ Guardando foto HD en Google Drive y actualizando '${updated.name}'..."
                 syncFeedbackIsError = false
                 viewModel.saveProductWithDrivePhotos(
@@ -906,7 +984,7 @@ fun InventoryScreen(
                     product = updated,
                     selectedCatalogUrl = selectedCatalogUrl,
                     coverHighResBase64 = effectiveHighRes,
-                    capturedAttachments = emptyList(),
+                    capturedAttachments = pendingGalleryBatch,
                     googleSheetUrl = googleSheetUrl,
                     onStatus = { msg ->
                         syncFeedbackMessage = msg
@@ -922,6 +1000,7 @@ fun InventoryScreen(
                     }
                 }
                 detailCoverHighResBase64 = ""
+                detailPendingGalleryPhotos = emptyList()
                 selectedProductForDetail = null
             },
             onUpdateProduct = { updated ->
@@ -937,6 +1016,7 @@ fun InventoryScreen(
                     }
                 }
                 detailCoverHighResBase64 = ""
+                detailPendingGalleryPhotos = emptyList()
                 selectedProductForDetail = null
             },
             onDeleteProduct = { productId ->
@@ -946,12 +1026,13 @@ fun InventoryScreen(
                 viewModel.deleteProduct(productId, googleSheetUrl)
                 syncFeedbackMessage = "🗑️ '$pName' eliminado de la base de datos."
                 detailCoverHighResBase64 = ""
+                detailPendingGalleryPhotos = emptyList()
                 selectedProductForDetail = null
             }
         )
     }
 
-    // Diálogo de foto a pantalla completa con zoom (pinch + doble toque)
+    // Diálogo de foto a pantalla completa con zoom (pinch + doble toque + galería real)
     productForFullscreenPhoto?.let { prod ->
         FullscreenZoomableImageDialog(
             title = prod.name,
@@ -961,6 +1042,7 @@ fun InventoryScreen(
             secondaryPhotoUrl = prod.rawPhotoUrl,
             primaryLabel = "Catálogo",
             secondaryLabel = "Foto Real",
+            galleryPhotos = buildProductGalleryPhotos(prod),
             onDismiss = { productForFullscreenPhoto = null }
         )
     }
@@ -995,6 +1077,15 @@ fun InventoryScreen(
                 launchCameraSafe()
             },
             onSaveWithMedia = { newProduct, selectedCatalogUrl, customCoverHighRes ->
+                val manualRealBatch = if (addDialogPhotoHighRes.isNotBlank()) {
+                    listOf(
+                        ScanPhotoAttachment(
+                            highResBase64 = addDialogPhotoHighRes,
+                            thumbBase64 = addDialogPhotoThumb,
+                            role = ScanPhotoRole.FULL_PRODUCT
+                        )
+                    )
+                } else emptyList()
                 syncFeedbackMessage = "⏳ Guardando '${newProduct.name}' con foto HD en Google Drive..."
                 syncFeedbackIsError = false
                 viewModel.saveProductWithDrivePhotos(
@@ -1002,7 +1093,7 @@ fun InventoryScreen(
                     product = newProduct,
                     selectedCatalogUrl = selectedCatalogUrl,
                     coverHighResBase64 = customCoverHighRes,
-                    capturedAttachments = emptyList(),
+                    capturedAttachments = manualRealBatch,
                     googleSheetUrl = googleSheetUrl,
                     onStatus = { msg ->
                         syncFeedbackMessage = msg
@@ -1086,7 +1177,7 @@ fun ProductMosaicTile(
                     .fillMaxWidth()
                     .height(128.dp)
                     .background(if (thumbBitmap != null) Color.White else maternal.photoFrameBg)
-                    .clickable(enabled = thumbBitmap != null) { onPhotoClick() },
+                    .clickable(enabled = thumbBitmap != null || product.hasAnyPhoto) { onPhotoClick() },
                 contentAlignment = Alignment.Center
             ) {
                 if (thumbBitmap != null) {
@@ -1172,23 +1263,42 @@ fun ProductMosaicTile(
                     }
                 }
 
-                // Insignia discreta de zoom en esquina inferior derecha
-                if (thumbBitmap != null) {
-                    Surface(
+                // Insignias discretas en esquina inferior derecha: contador de fotos reales y zoom
+                if (thumbBitmap != null || product.hasAnyPhoto) {
+                    Row(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(6.dp),
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.5f)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ZoomIn,
-                            contentDescription = "Ver foto grande con zoom",
-                            tint = Color.White,
-                            modifier = Modifier
-                                .padding(4.dp)
-                                .size(13.dp)
-                        )
+                        if (product.galleryPhotoUrls.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.Black.copy(alpha = 0.58f)
+                            ) {
+                                Text(
+                                    text = "📸 ${product.galleryPhotoUrls.size}",
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                    color = Color.White,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.5f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ZoomIn,
+                                contentDescription = "Ver foto grande con zoom",
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .padding(4.dp)
+                                    .size(13.dp)
+                            )
+                        }
                     }
                 }
             }

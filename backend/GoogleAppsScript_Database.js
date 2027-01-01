@@ -1,6 +1,6 @@
 /**
  * ==============================================================================
- * GOOGLE APPS SCRIPT - BACKEND BASE DE DATOS, DRIVE HD Y DISTRIBUIDOR OTA (v2.2) 👶🍼💙🇻🇪
+ * GOOGLE APPS SCRIPT - BACKEND BASE DE DATOS, DRIVE HD Y DISTRIBUIDOR OTA (v2.3) 👶🍼💙🇻🇪
  * PROYECTO: APP "LLEGADA DE ETHAN" (EDWARD & BRITNEY)
  * ==============================================================================
  * ARQUITECTURA TÉCNICA Y AUDITORÍA:
@@ -206,10 +206,10 @@ function getOrCreateSheet(sheetName) {
       case SHEET_CONFIG:
         sheet.appendRow(["versionCode", "versionName", "apkUrl", "changelog", "updatedAt"]);
         sheet.appendRow([
-          34,
-          "1.9.0",
-          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.0/app-release.apk",
-          "Actualización v1.9.0: Fotos HD en Google Drive compartido para Edward y Britney, carrusel multi-tienda (Farmatodo, Locatel, Web) y estilizado IA sin fondo.",
+          35,
+          "1.9.1",
+          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.1/app-release.apk",
+          "Actualización v1.9.1: Galería de fotos reales subidas a Gemini en confirmación, detalle y zoom a pantalla completa.",
           new Date().toISOString()
         ]);
         sheet.getRange(1, 1, 1, 5).setFontWeight("bold").setBackground("#D8F3DC");
@@ -234,28 +234,28 @@ function doGet(e) {
     try {
       const configSheet = getOrCreateSheet(SHEET_CONFIG);
       let vCode = Number(configSheet.getRange(2, 1).getValue()) || 0;
-      if (vCode < 34) {
+      if (vCode < 35) {
         configSheet.getRange(2, 1, 1, 5).setValues([[
-          34,
-          "1.9.0",
-          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.0/app-release.apk",
-          "Actualización v1.9.0: Fotos HD en Google Drive compartido para Edward y Britney, carrusel multi-tienda (Farmatodo, Locatel, Web) y estilizado IA sin fondo.",
+          35,
+          "1.9.1",
+          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.1/app-release.apk",
+          "Actualización v1.9.1: Galería de fotos reales subidas a Gemini en confirmación, detalle y zoom a pantalla completa.",
           new Date().toISOString()
         ]]);
       }
       const row = configSheet.getRange(2, 1, 1, 5).getValues()[0];
       return jsonResponse({
-        latestVersionCode: Number(row[0]) || 34,
-        latestVersionName: String(row[1]) || "1.9.0",
-        apkUrl: String(row[2]) || "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.0/app-release.apk",
-        changelog: String(row[3]) || "Actualización v1.9.0 oficial disponible."
+        latestVersionCode: Number(row[0]) || 35,
+        latestVersionName: String(row[1]) || "1.9.1",
+        apkUrl: String(row[2]) || "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.1/app-release.apk",
+        changelog: String(row[3]) || "Actualización v1.9.1 oficial disponible."
       });
     } catch (err) {
       return jsonResponse({
-        latestVersionCode: 34,
-        latestVersionName: "1.9.0",
-        apkUrl: "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.0/app-release.apk",
-        changelog: "Actualización v1.9.0 oficial disponible."
+        latestVersionCode: 35,
+        latestVersionName: "1.9.1",
+        apkUrl: "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.1/app-release.apk",
+        changelog: "Actualización v1.9.1 oficial disponible."
       });
     }
   }
@@ -400,15 +400,17 @@ function doGet(e) {
  * ==============================================================================
  */
 function doPost(e) {
-  const lock = LockService.getScriptLock();
-  lock.tryLock(30000);
-
+  let payload;
   try {
-    const payload = JSON.parse(e.postData.contents);
-    const action = payload.action || "saveItem";
+    payload = JSON.parse(e.postData.contents);
+  } catch (parseError) {
+    return jsonResponse({ status: "error", message: parseError.toString() });
+  }
+  const action = payload.action || "saveItem";
 
-    // 0. Subida directa de foto HD a Google Drive compartido (portada o foto original)
-    if (action === "uploadPhoto") {
+  // 0. Subida directa de foto HD a Google Drive compartido SIN bloquear la cola de Sheets
+  if (action === "uploadPhoto") {
+    try {
       const uploaded = saveBase64ImageToDrive(
         payload.base64Data,
         payload.fileName,
@@ -416,8 +418,15 @@ function doPost(e) {
         payload.mimeType || "image/jpeg"
       );
       return jsonResponse(uploaded);
+    } catch (driveError) {
+      return jsonResponse({ status: "error", message: driveError.toString() });
     }
+  }
 
+  const lock = LockService.getScriptLock();
+  lock.tryLock(30000);
+
+  try {
     // 1. Eliminación explícita (Mover a Papelera de Auditoría)
     if (action === "deleteItem" || (payload.item && payload.item.status === "DELETED")) {
       const itemId = payload.itemId || (payload.item && payload.item.id);

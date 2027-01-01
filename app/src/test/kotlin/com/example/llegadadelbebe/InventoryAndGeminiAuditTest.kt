@@ -16,6 +16,7 @@ import com.example.llegadadelbebe.domain.usecase.OmniPregnancyContextUseCase
 import com.example.llegadadelbebe.presentation.inventory.InventoryViewModel
 import com.example.llegadadelbebe.presentation.inventory.ScanPhotoAttachment
 import com.example.llegadadelbebe.presentation.inventory.ScanPhotoRole
+import com.example.llegadadelbebe.presentation.inventory.buildProductGalleryPhotos
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -428,5 +429,62 @@ class InventoryAndGeminiAuditTest {
         assertTrue(CatalogImageFetcher.isValidImageUrl("https://tse2.mm.bing.net/th?id=OIP.xyz123&pid=Api"))
         assertFalse(CatalogImageFetcher.isValidImageUrl("https://example.com/barcode_759001.jpg"))
         assertFalse(CatalogImageFetcher.isValidImageUrl("https://example.com/qrcode/item.png"))
+    }
+
+    @Test
+    fun testBuildProductGalleryPhotos_DeduplicatesCoverAndRawPhoto() {
+        val product = BabyProduct(
+            id = "g1",
+            name = "Corral Cuna",
+            category = ProductCategory.CRIB_SLEEP,
+            photoUrl = "https://lh3.googleusercontent.com/d/COVER=w1080",
+            rawPhotoUrl = "https://lh3.googleusercontent.com/d/REAL2=w1080",
+            galleryPhotoUrls = listOf(
+                "https://lh3.googleusercontent.com/d/REAL1=w1080",
+                "https://lh3.googleusercontent.com/d/REAL2=w1080",
+                "https://lh3.googleusercontent.com/d/REAL3=w1080"
+            )
+        )
+        val gallery = buildProductGalleryPhotos(product)
+        assertEquals(4, gallery.size)
+        assertEquals(listOf("Catálogo", "Real 1", "Real 2", "Real 3"), gallery.map { it.label })
+    }
+
+    @Test
+    fun testBuildProductGalleryPhotos_SkipsDuplicateWhenCoverIsFirstGalleryPhoto() {
+        val product = BabyProduct(
+            id = "g2",
+            name = "Termómetro Biovitak",
+            category = ProductCategory.HEALTH,
+            photoUrl = "https://lh3.googleusercontent.com/d/REAL1=w1080",
+            galleryPhotoUrls = listOf(
+                "https://lh3.googleusercontent.com/d/REAL1=w1080",
+                "https://lh3.googleusercontent.com/d/REAL2=w1080"
+            )
+        )
+        val gallery = buildProductGalleryPhotos(product)
+        assertEquals(2, gallery.size)
+        assertEquals(listOf("Portada", "Real 1"), gallery.map { it.label })
+    }
+
+    @Test
+    fun testBuildProductGalleryPhotos_LegacyBase64Only() {
+        val distinct = BabyProduct(
+            id = "g3",
+            name = "Jabón Baby",
+            category = ProductCategory.WIPES_HYGIENE,
+            photoBase64 = "CATALOG_B64",
+            rawPhotoBase64 = "RAW_B64"
+        )
+        assertEquals(listOf("Catálogo", "Foto Real"), buildProductGalleryPhotos(distinct).map { it.label })
+
+        val same = BabyProduct(
+            id = "g4",
+            name = "Crema Baby",
+            category = ProductCategory.WIPES_HYGIENE,
+            photoBase64 = "SAME_B64",
+            rawPhotoBase64 = "SAME_B64"
+        )
+        assertEquals(listOf("Portada"), buildProductGalleryPhotos(same).map { it.label })
     }
 }

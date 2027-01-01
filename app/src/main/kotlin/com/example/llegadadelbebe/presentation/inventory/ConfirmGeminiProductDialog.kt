@@ -82,6 +82,7 @@ fun ConfirmGeminiProductDialog(
     suggestCoverImprovement: Boolean = false,
     initialCatalogCandidates: List<CatalogImageCandidate> = emptyList(),
     originalCoverHighResBase64: String = "",
+    capturedAttachments: List<ScanPhotoAttachment> = emptyList(),
     onStylizeWithAi: ((String, (Result<StudioEnhancedPhoto>) -> Unit) -> Unit)? = null,
     onMergeWithDuplicate: ((BabyProduct, Int, BabyProduct) -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -153,7 +154,14 @@ fun ConfirmGeminiProductDialog(
     var searchCandidates by remember(initialProduct.id, initialCatalogCandidates) {
         mutableStateOf(initialCatalogCandidates)
     }
+    var selectedRealAttachmentId by remember(initialProduct.id, capturedAttachments) {
+        mutableStateOf(
+            InventoryViewModel.selectBestUserCover(capturedAttachments, -1)?.id
+                ?: capturedAttachments.firstOrNull()?.id.orEmpty()
+        )
+    }
     var showFullscreenPhoto by remember { mutableStateOf(false) }
+    var fullscreenInitialIndex by remember { mutableIntStateOf(0) }
 
     var categoryDropdownExpanded by remember { mutableStateOf(false) }
 
@@ -162,6 +170,33 @@ fun ConfirmGeminiProductDialog(
         imageUrl = currentPhotoUrl,
         fallbackBase64 = currentPhotoBase64
     )
+
+    val confirmGalleryPhotos = remember(
+        currentPhotoUrl,
+        currentPhotoBase64,
+        isUsingCatalog,
+        capturedAttachments
+    ) {
+        val list = mutableListOf<FullscreenGalleryPhoto>()
+        if (currentPhotoUrl.isNotBlank() || currentPhotoBase64.isNotBlank()) {
+            list.add(
+                FullscreenGalleryPhoto(
+                    label = if (isUsingCatalog) "Catálogo" else "Portada",
+                    imageUrl = currentPhotoUrl,
+                    base64 = currentPhotoBase64
+                )
+            )
+        }
+        capturedAttachments.forEachIndexed { idx, att ->
+            list.add(
+                FullscreenGalleryPhoto(
+                    label = "📷 ${att.role.shortLabel} #${idx + 1}",
+                    base64 = att.highResBase64.ifBlank { att.thumbBase64 }
+                )
+            )
+        }
+        list
+    }
 
     val safetyColor = when (safetyLevel) {
         ProductSafetyLevel.SAFE -> maternal.successText
@@ -253,7 +288,10 @@ fun ConfirmGeminiProductDialog(
                             BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                             RoundedCornerShape(16.dp)
                         )
-                        .clickable(enabled = previewBitmap != null) { showFullscreenPhoto = true },
+                        .clickable(enabled = previewBitmap != null) {
+                            fullscreenInitialIndex = 0
+                            showFullscreenPhoto = true
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     if (previewBitmap != null) {
@@ -323,7 +361,7 @@ fun ConfirmGeminiProductDialog(
                     }
                 }
 
-                if (showFullscreenPhoto && previewBitmap != null) {
+                if (showFullscreenPhoto && confirmGalleryPhotos.isNotEmpty()) {
                     FullscreenZoomableImageDialog(
                         title = name.ifBlank { initialProduct.name },
                         primaryPhotoBase64 = currentPhotoBase64.ifBlank { rawCameraPhotoBase64 },
@@ -332,6 +370,8 @@ fun ConfirmGeminiProductDialog(
                         secondaryPhotoUrl = initialProduct.rawPhotoUrl,
                         primaryLabel = "Catálogo",
                         secondaryLabel = "Foto Real",
+                        galleryPhotos = confirmGalleryPhotos,
+                        initialIndex = fullscreenInitialIndex,
                         onDismiss = { showFullscreenPhoto = false }
                     )
                 }
@@ -399,6 +439,118 @@ fun ConfirmGeminiProductDialog(
                                                     maxLines = 1,
                                                     color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Galería de fotos reales subidas a Gemini (se conservarán en Drive)
+                if (capturedAttachments.isNotEmpty()) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "📸 Fotos reales subidas a Gemini (${capturedAttachments.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Se guardarán en la galería del producto en Drive (útil si el color del catálogo varía).",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val coverOffset = if (currentPhotoUrl.isNotBlank() || currentPhotoBase64.isNotBlank()) 1 else 0
+                                capturedAttachments.forEachIndexed { idx, att ->
+                                    val attBmp = remember(att.thumbBase64) { decodeBase64ToBitmap(att.thumbBase64) }
+                                    val isSelectedCover = !isUsingCatalog &&
+                                        (selectedRealAttachmentId == att.id || currentPhotoBase64 == att.thumbBase64)
+                                    Surface(
+                                        modifier = Modifier.width(92.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color.White,
+                                        border = BorderStroke(
+                                            width = if (isSelectedCover) 2.5.dp else 1.dp,
+                                            color = if (isSelectedCover) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                        )
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(72.dp)
+                                                    .clickable {
+                                                        fullscreenInitialIndex = idx + coverOffset
+                                                        showFullscreenPhoto = true
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (attBmp != null) {
+                                                    Image(
+                                                        bitmap = attBmp.asImageBitmap(),
+                                                        contentDescription = att.role.label,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(2.dp),
+                                                        contentScale = ContentScale.Crop
+                                                    )
+                                                }
+                                                Surface(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(3.dp),
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = Color.Black.copy(alpha = 0.6f)
+                                                ) {
+                                                    Text(
+                                                        text = att.role.shortLabel,
+                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                                        fontSize = 8.sp,
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        currentPhotoBase64 = att.thumbBase64
+                                                        currentPhotoUrl = ""
+                                                        customCoverHighResBase64 = att.highResBase64.ifBlank { att.thumbBase64 }
+                                                        selectedRealAttachmentId = att.id
+                                                        stylizeFeedback = null
+                                                    },
+                                                color = if (isSelectedCover) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                            ) {
+                                                Text(
+                                                    text = if (isSelectedCover) "✓ Portada" else "Usar portada",
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isSelectedCover) Color.White else MaterialTheme.colorScheme.primary,
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                    maxLines = 1
                                                 )
                                             }
                                         }
@@ -478,7 +630,11 @@ fun ConfirmGeminiProductDialog(
                         )
                     }
 
-                    val sourceForAi = originalCoverHighResBase64.ifBlank { rawCameraPhotoBase64 }
+                    val sourceForAi = capturedAttachments
+                        .firstOrNull { it.id == selectedRealAttachmentId }
+                        ?.highResBase64
+                        ?.takeIf { it.isNotBlank() }
+                        ?: originalCoverHighResBase64.ifBlank { rawCameraPhotoBase64 }
                     if (onStylizeWithAi != null && sourceForAi.isNotBlank()) {
                         Button(
                             onClick = {

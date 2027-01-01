@@ -14,6 +14,7 @@ import com.example.llegadadelbebe.data.remote.CatalogImageFetcher.CatalogImageCa
 import com.example.llegadadelbebe.data.remote.FarmatodoApiClient
 import com.example.llegadadelbebe.data.remote.GeminiClient
 import com.example.llegadadelbebe.data.remote.GeminiImagePart
+import com.example.llegadadelbebe.data.remote.DrivePhotoUploadResult
 import com.example.llegadadelbebe.data.remote.GoogleSheetsService
 import com.example.llegadadelbebe.data.repository.BabyInventoryRepository
 import com.example.llegadadelbebe.data.repository.CloudSyncStatus
@@ -23,6 +24,7 @@ import com.example.llegadadelbebe.domain.model.ProductStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -368,8 +370,33 @@ class InventoryViewModel(
     }
 
     /**
-     * Sube la portada HD y todas las fotos originales del lote a Google Drive compartido
-     * ('Fotos_Inventario_Ethan') y luego guarda el producto con URLs ligeras en Google Sheets.
+     * Sube una foto a Google Drive con 1 reintento automático tras 800 ms para tolerar cortes momentáneos.
+     */
+    private suspend fun uploadPhotoWithRetry(
+        webAppUrl: String,
+        base64Data: String,
+        fileName: String,
+        folderType: String
+    ): Result<DrivePhotoUploadResult> {
+        val firstAttempt = sheetsService.uploadPhotoToDrive(
+            webAppUrl = webAppUrl,
+            base64Data = base64Data,
+            fileName = fileName,
+            folderType = folderType
+        )
+        if (firstAttempt.isSuccess) return firstAttempt
+        delay(800)
+        return sheetsService.uploadPhotoToDrive(
+            webAppUrl = webAppUrl,
+            base64Data = base64Data,
+            fileName = fileName,
+            folderType = folderType
+        )
+    }
+
+    /**
+     * Sube la portada HD y todas las fotos reales del lote (en orden secuencial exacto y con reintento)
+     * a Google Drive compartido ('Fotos_Inventario_Ethan') y luego guarda el producto con URLs ligeras en Sheets.
      */
     fun saveProductWithDrivePhotos(
         context: Context,
@@ -401,7 +428,7 @@ class InventoryViewModel(
                 }
 
                 if (coverB64ToUpload.isNotBlank()) {
-                    val uploadRes = sheetsService.uploadPhotoToDrive(
+                    val uploadRes = uploadPhotoWithRetry(
                         webAppUrl = targetSheetUrl,
                         base64Data = coverB64ToUpload,
                         fileName = "cover_${product.id}_${System.currentTimeMillis()}.jpg",
@@ -419,33 +446,34 @@ class InventoryViewModel(
                     finalCoverUrl = selectedCatalogUrl
                 }
 
-                // 2. Subir todas las fotos originales tomadas a 02_Fotos_Tomadas_Originales en paralelo
+                // 2. Subir todas las fotos reales en orden secuencial a 02_Fotos_Tomadas_Originales
                 if (capturedAttachments.isNotEmpty()) {
-                    val uploadedOriginals = capturedAttachments.mapIndexed { idx, att ->
-                        async(Dispatchers.IO) {
-                            val res = sheetsService.uploadPhotoToDrive(
-                                webAppUrl = targetSheetUrl,
-                                base64Data = att.highResBase64,
-                                fileName = "orig_${product.id}_${idx + 1}_${att.role.name.lowercase()}.jpg",
-                                folderType = "original"
-                            )
-                            val driveUrl = res.getOrNull()?.imageUrl.orEmpty()
-                            if (driveUrl.isNotBlank()) {
-                                ProductPhotoCache.preCacheBase64(context, driveUrl, att.highResBase64)
+                    val uploadedOriginals = mutableListOf<Pair<ScanPhotoAttachment, String>>()
+                    capturedAttachments.forEachIndexed { idx, att ->
+                        onStatus("☁️ Subiendo foto real ${idx + 1}/${capturedAttachments.size} a Google Drive...")
+                        val b64 = att.highResBase64.ifBlank { att.thumbBase64 }
+                        val res = uploadPhotoWithRetry(
+                            webAppUrl = targetSheetUrl,
+                            base64Data = b64,
+                            fileName = "orig_${product.id}_${System.currentTimeMillis()}_${idx + 1}_${att.role.name.lowercase()}.jpg",
+                            folderType = "original"
+                        )
+                        val driveUrl = res.getOrNull()?.imageUrl.orEmpty()
+                        if (driveUrl.isNotBlank()) {
+                            withContext(Dispatchers.IO) {
+                                ProductPhotoCache.preCacheBase64(context, driveUrl, b64)
                             }
-                            att to driveUrl
+                            uploadedOriginals.add(att to driveUrl)
                         }
-                    }.awaitAll()
+                    }
 
-                    val validUrls = uploadedOriginals.mapNotNull { it.second.takeIf { u -> u.isNotBlank() } }
+                    val validUrls = uploadedOriginals.map { it.second }
                     if (validUrls.isNotEmpty()) {
                         validUrls.forEach { if (it !in finalGalleryUrls) finalGalleryUrls.add(it) }
                         val bestAtt = selectBestUserCover(capturedAttachments, -1)
                         val matchingBestUrl = uploadedOriginals.firstOrNull { it.first.id == bestAtt?.id }?.second
-                        if (!matchingBestUrl.isNullOrBlank()) {
-                            finalRawUrl = matchingBestUrl
-                        } else if (finalRawUrl.isBlank()) {
-                            finalRawUrl = validUrls.first()
+                        if (finalRawUrl.isBlank()) {
+                            finalRawUrl = matchingBestUrl ?: validUrls.first()
                         }
                     }
                 }
@@ -459,6 +487,82 @@ class InventoryViewModel(
                 updatedAt = System.currentTimeMillis()
             )
             repository.saveProduct(updatedProduct, targetSheetUrl, onSyncComplete)
+        }
+    }
+
+    /**
+     * Fusiona paquetes de un producto duplicado subiendo además las fotos reales nuevas
+     * del lote a Google Drive para conservarlas en la galería del producto existente.
+     */
+    fun mergeScannedPackagesWithDrivePhotos(
+        context: Context,
+        existing: BabyProduct,
+        addedPackages: Int,
+        scannedProduct: BabyProduct,
+        capturedAttachments: List<ScanPhotoAttachment>,
+        googleSheetUrl: String,
+        onStatus: (String) -> Unit = {},
+        onSyncComplete: ((Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val targetSheetUrl = googleSheetUrl.trim()
+            val mergedGalleryUrls = existing.galleryPhotoUrls.toMutableList()
+            var finalRawUrl = existing.rawPhotoUrl
+
+            if (targetSheetUrl.isNotBlank() && capturedAttachments.isNotEmpty()) {
+                val uploadedUrls = mutableListOf<Pair<ScanPhotoAttachment, String>>()
+                capturedAttachments.forEachIndexed { idx, att ->
+                    onStatus("☁️ Subiendo foto real ${idx + 1}/${capturedAttachments.size} a Google Drive...")
+                    val b64 = att.highResBase64.ifBlank { att.thumbBase64 }
+                    val res = uploadPhotoWithRetry(
+                        webAppUrl = targetSheetUrl,
+                        base64Data = b64,
+                        fileName = "orig_${existing.id}_${System.currentTimeMillis()}_${idx + 1}_${att.role.name.lowercase()}.jpg",
+                        folderType = "original"
+                    )
+                    val driveUrl = res.getOrNull()?.imageUrl.orEmpty()
+                    if (driveUrl.isNotBlank()) {
+                        withContext(Dispatchers.IO) {
+                            ProductPhotoCache.preCacheBase64(context, driveUrl, b64)
+                        }
+                        uploadedUrls.add(att to driveUrl)
+                    }
+                }
+                uploadedUrls.forEach { (_, url) ->
+                    if (url !in mergedGalleryUrls) mergedGalleryUrls.add(url)
+                }
+                if (finalRawUrl.isBlank() && uploadedUrls.isNotEmpty()) {
+                    val bestAtt = selectBestUserCover(capturedAttachments, -1)
+                    finalRawUrl = uploadedUrls.firstOrNull { it.first.id == bestAtt?.id }?.second
+                        ?: uploadedUrls.first().second
+                }
+            }
+
+            val updatedExisting = existing.copy(
+                rawPhotoUrl = finalRawUrl,
+                galleryPhotoUrls = mergedGalleryUrls.distinct()
+            )
+            mergeScannedPackages(updatedExisting, addedPackages, scannedProduct, targetSheetUrl, onSyncComplete)
+        }
+    }
+
+    /**
+     * Estiliza una fotografía alojada en Google Drive (URL) como imagen de catálogo borrando el fondo.
+     * No recicla el Bitmap devuelto por ProductPhotoCache porque permanece en su caché LRU.
+     */
+    fun stylizeProductPhotoFromUrlWithAi(
+        context: Context,
+        imageUrl: String,
+        onResult: (Result<StudioEnhancedPhoto>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val bitmap = ProductPhotoCache.loadBitmap(context, imageUrl)
+            if (bitmap == null) {
+                onResult(Result.failure(IllegalArgumentException("No se pudo descargar la foto desde Drive para estilizar.")))
+                return@launch
+            }
+            val result = CatalogStudioEnhancer.stylizeAsCatalogPhoto(bitmap)
+            onResult(result)
         }
     }
 

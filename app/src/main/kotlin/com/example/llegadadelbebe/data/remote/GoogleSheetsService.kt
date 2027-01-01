@@ -504,7 +504,7 @@ class GoogleSheetsService {
         val connection = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15000
-            readTimeout = 20000
+            readTimeout = 30000
             doOutput = true
             instanceFollowRedirects = false
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")

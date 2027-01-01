@@ -86,9 +86,14 @@ import kotlinx.coroutines.launch
 fun ProductDetailDialog(
     product: BabyProduct,
     onDismiss: () -> Unit,
+    pendingNewGalleryPhotos: List<ScanPhotoAttachment> = emptyList(),
+    onAddGalleryPhotoCamera: (() -> Unit)? = null,
+    onAddGalleryPhotoGallery: (() -> Unit)? = null,
+    onRemovePendingGalleryPhoto: ((String) -> Unit)? = null,
     onPickNewCoverCamera: (() -> Unit)? = null,
     onPickNewCoverGallery: (() -> Unit)? = null,
     onStylizeWithAi: ((String, (Result<StudioEnhancedPhoto>) -> Unit) -> Unit)? = null,
+    onStylizeUrlWithAi: ((String, (Result<StudioEnhancedPhoto>) -> Unit) -> Unit)? = null,
     onUpdateProductWithMedia: ((BabyProduct, String, String) -> Unit)? = null,
     onUpdateProduct: (BabyProduct) -> Unit,
     onDeleteProduct: (String) -> Unit
@@ -120,6 +125,7 @@ fun ProductDetailDialog(
 
     var currentPhotoBase64 by remember(product.id, product.photoBase64) { mutableStateOf(product.photoBase64) }
     var currentPhotoUrl by remember(product.id, product.photoUrl) { mutableStateOf(product.photoUrl) }
+    var currentGalleryUrls by remember(product.id, product.galleryPhotoUrls) { mutableStateOf(product.galleryPhotoUrls) }
     var customCoverHighResBase64 by remember(product.id) { mutableStateOf("") }
     var isStylizingWithAi by remember { mutableStateOf(false) }
     var stylizeStatus by remember { mutableStateOf<String?>(null) }
@@ -131,7 +137,7 @@ fun ProductDetailDialog(
     var searchCandidates by remember { mutableStateOf<List<CatalogImageCandidate>>(emptyList()) }
     var showCandidatesRow by remember { mutableStateOf(false) }
     var showFullscreenPhoto by remember { mutableStateOf(false) }
-    var fullscreenGalleryUrl by remember { mutableStateOf<String?>(null) }
+    var fullscreenInitialIndex by remember { mutableIntStateOf(0) }
 
     val activeUrlToDisplay = if (isShowingRawPhoto && rawPhotoUrl.isNotBlank()) rawPhotoUrl else currentPhotoUrl
     val activePhotoToDisplay = if (isShowingRawPhoto && rawPhotoBase64.isNotBlank()) rawPhotoBase64 else currentPhotoBase64
@@ -139,6 +145,54 @@ fun ProductDetailDialog(
         imageUrl = activeUrlToDisplay,
         fallbackBase64 = activePhotoToDisplay
     )
+
+    val detailGalleryPhotos = remember(
+        currentPhotoUrl,
+        currentPhotoBase64,
+        currentGalleryUrls,
+        pendingNewGalleryPhotos,
+        rawPhotoUrl,
+        rawPhotoBase64
+    ) {
+        val list = mutableListOf<FullscreenGalleryPhoto>()
+        val seenUrls = mutableSetOf<String>()
+        val seenB64 = mutableSetOf<String>()
+
+        if (currentPhotoUrl.isNotBlank() || currentPhotoBase64.isNotBlank()) {
+            val isCat = currentPhotoUrl.isNotBlank() && (
+                (rawPhotoUrl.isNotBlank() && currentPhotoUrl != rawPhotoUrl) ||
+                    (currentGalleryUrls.isNotEmpty() && currentPhotoUrl !in currentGalleryUrls)
+                ) || (currentPhotoBase64.isNotBlank() && currentPhotoBase64 != rawPhotoBase64)
+            list.add(
+                FullscreenGalleryPhoto(
+                    label = if (isCat) "Catálogo" else "Portada",
+                    imageUrl = currentPhotoUrl,
+                    base64 = currentPhotoBase64
+                )
+            )
+            if (currentPhotoUrl.isNotBlank()) seenUrls.add(currentPhotoUrl)
+            if (currentPhotoBase64.isNotBlank()) seenB64.add(currentPhotoBase64)
+        }
+        currentGalleryUrls.forEachIndexed { idx, gUrl ->
+            if (gUrl.isNotBlank() && gUrl !in seenUrls) {
+                list.add(FullscreenGalleryPhoto(label = "Real ${idx + 1}", imageUrl = gUrl))
+                seenUrls.add(gUrl)
+            }
+        }
+        pendingNewGalleryPhotos.forEachIndexed { idx, att ->
+            val b64 = att.highResBase64.ifBlank { att.thumbBase64 }
+            if (b64.isNotBlank() && b64 !in seenB64) {
+                list.add(FullscreenGalleryPhoto(label = "Nueva ${idx + 1}", base64 = b64))
+                seenB64.add(b64)
+            }
+        }
+        val rawAlready = (rawPhotoUrl.isNotBlank() && rawPhotoUrl in seenUrls) ||
+            (rawPhotoUrl.isBlank() && rawPhotoBase64.isNotBlank() && rawPhotoBase64 in seenB64)
+        if ((rawPhotoUrl.isNotBlank() || rawPhotoBase64.isNotBlank()) && !rawAlready) {
+            list.add(FullscreenGalleryPhoto(label = "Foto Real", imageUrl = rawPhotoUrl, base64 = rawPhotoBase64))
+        }
+        list
+    }
 
     val isCatalogActive = currentPhotoUrl.isNotBlank() || (currentPhotoBase64.isNotBlank() && currentPhotoBase64 != rawPhotoBase64)
 
@@ -177,7 +231,10 @@ fun ProductDetailDialog(
                             BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                             RoundedCornerShape(18.dp)
                         )
-                        .clickable(enabled = decodedBitmap != null) { showFullscreenPhoto = true },
+                        .clickable(enabled = decodedBitmap != null || detailGalleryPhotos.isNotEmpty()) {
+                            fullscreenInitialIndex = 0
+                            showFullscreenPhoto = true
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     if (decodedBitmap != null) {
@@ -255,7 +312,7 @@ fun ProductDetailDialog(
                     }
                 }
 
-                if (showFullscreenPhoto && decodedBitmap != null) {
+                if (showFullscreenPhoto && detailGalleryPhotos.isNotEmpty()) {
                     FullscreenZoomableImageDialog(
                         title = product.name,
                         primaryPhotoBase64 = currentPhotoBase64.ifBlank { rawPhotoBase64 },
@@ -264,55 +321,237 @@ fun ProductDetailDialog(
                         secondaryPhotoUrl = rawPhotoUrl,
                         primaryLabel = "Catálogo",
                         secondaryLabel = "Cámara",
+                        galleryPhotos = detailGalleryPhotos,
+                        initialIndex = fullscreenInitialIndex,
                         onDismiss = { showFullscreenPhoto = false }
                     )
                 }
 
-                fullscreenGalleryUrl?.let { gUrl ->
-                    FullscreenZoomableImageDialog(
-                        title = "${product.name} (Original)",
-                        primaryPhotoBase64 = "",
-                        primaryPhotoUrl = gUrl,
-                        primaryLabel = "Original",
-                        onDismiss = { fullscreenGalleryUrl = null }
-                    )
-                }
-
-                // Galería de fotos originales guardadas en Google Drive
-                if (product.galleryPhotoUrls.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "📸 Fotos originales guardadas en Drive (${product.galleryPhotoUrls.size}):",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                // Galería editable de fotos reales (siempre visible para ver o añadir fotos reales)
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            product.galleryPhotoUrls.forEach { gUrl ->
-                                val gBmp = rememberProductBitmap(imageUrl = gUrl, fallbackBase64 = "")
-                                Surface(
-                                    modifier = Modifier
-                                        .size(62.dp)
-                                        .clickable { fullscreenGalleryUrl = gUrl },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = Color.White,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                                ) {
-                                    if (gBmp != null) {
-                                        Image(
-                                            bitmap = gBmp.asImageBitmap(),
-                                            contentDescription = "Foto original",
-                                            modifier = Modifier.padding(2.dp),
-                                            contentScale = ContentScale.Crop
+                            Text(
+                                text = "📸 Galería de fotos reales (${currentGalleryUrls.size + pendingNewGalleryPhotos.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (onAddGalleryPhotoCamera != null) {
+                                    OutlinedButton(
+                                        onClick = onAddGalleryPhotoCamera,
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) {
+                                        Text("+ 📷", fontSize = 11.sp)
+                                    }
+                                }
+                                if (onAddGalleryPhotoGallery != null) {
+                                    OutlinedButton(
+                                        onClick = onAddGalleryPhotoGallery,
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) {
+                                        Text("+ 🖼️", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (currentGalleryUrls.isEmpty() && pendingNewGalleryPhotos.isEmpty()) {
+                            Text(
+                                text = "Sin fotos reales aún. Si el color del catálogo varía, agrega aquí las fotos reales del producto.",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                currentGalleryUrls.forEach { gUrl ->
+                                    val gBmp = rememberProductBitmap(imageUrl = gUrl, fallbackBase64 = "")
+                                    val isCurrentCover = currentPhotoUrl == gUrl
+                                    val gIdx = detailGalleryPhotos.indexOfFirst { it.imageUrl == gUrl }.coerceAtLeast(0)
+                                    Surface(
+                                        modifier = Modifier.width(78.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color.White,
+                                        border = BorderStroke(
+                                            if (isCurrentCover) 2.dp else 1.dp,
+                                            if (isCurrentCover) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                                         )
-                                    } else {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    ) {
+                                        Column {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(62.dp)
+                                                    .clickable {
+                                                        fullscreenInitialIndex = gIdx
+                                                        showFullscreenPhoto = true
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (gBmp != null) {
+                                                    Image(
+                                                        bitmap = gBmp.asImageBitmap(),
+                                                        contentDescription = "Foto real",
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(2.dp),
+                                                        contentScale = ContentScale.Crop
+                                                    )
+                                                } else {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                }
+                                                Surface(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(2.dp)
+                                                        .size(18.dp)
+                                                        .clickable {
+                                                            currentGalleryUrls = currentGalleryUrls.filterNot { it == gUrl }
+                                                        },
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = Color.Black.copy(alpha = 0.6f)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Text("✕", fontSize = 9.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+                                            Surface(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        currentPhotoUrl = gUrl
+                                                        currentPhotoBase64 = ""
+                                                        customCoverHighResBase64 = ""
+                                                        isShowingRawPhoto = false
+                                                    },
+                                                color = if (isCurrentCover) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                            ) {
+                                                Text(
+                                                    text = if (isCurrentCover) "✓ Portada" else "Portada",
+                                                    modifier = Modifier.padding(vertical = 2.dp),
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isCurrentCover) Color.White else MaterialTheme.colorScheme.primary,
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                pendingNewGalleryPhotos.forEach { att ->
+                                    val attBmp = remember(att.thumbBase64) { decodeBase64ToBitmap(att.thumbBase64) }
+                                    val isCurrentCover = currentPhotoUrl.isBlank() && currentPhotoBase64 == att.thumbBase64
+                                    val attFullB64 = att.highResBase64.ifBlank { att.thumbBase64 }
+                                    val pIdx = detailGalleryPhotos.indexOfFirst { it.base64 == attFullB64 }.coerceAtLeast(0)
+                                    Surface(
+                                        modifier = Modifier.width(78.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color.White,
+                                        border = BorderStroke(
+                                            if (isCurrentCover) 2.dp else 1.dp,
+                                            if (isCurrentCover) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                                        )
+                                    ) {
+                                        Column {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(62.dp)
+                                                    .clickable {
+                                                        fullscreenInitialIndex = pIdx
+                                                        showFullscreenPhoto = true
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (attBmp != null) {
+                                                    Image(
+                                                        bitmap = attBmp.asImageBitmap(),
+                                                        contentDescription = "Foto nueva",
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(2.dp),
+                                                        contentScale = ContentScale.Crop
+                                                    )
+                                                }
+                                                Surface(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(2.dp),
+                                                    shape = RoundedCornerShape(5.dp),
+                                                    color = MaterialTheme.colorScheme.tertiary
+                                                ) {
+                                                    Text(
+                                                        text = "Nueva",
+                                                        modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp),
+                                                        fontSize = 8.sp,
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                                if (onRemovePendingGalleryPhoto != null) {
+                                                    Surface(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(2.dp)
+                                                            .size(18.dp)
+                                                            .clickable { onRemovePendingGalleryPhoto(att.id) },
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = Color.Black.copy(alpha = 0.6f)
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Text("✕", fontSize = 9.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Surface(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        currentPhotoBase64 = att.thumbBase64
+                                                        currentPhotoUrl = ""
+                                                        customCoverHighResBase64 = att.highResBase64.ifBlank { att.thumbBase64 }
+                                                        isShowingRawPhoto = false
+                                                    },
+                                                color = if (isCurrentCover) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                            ) {
+                                                Text(
+                                                    text = if (isCurrentCover) "✓ Portada" else "Portada",
+                                                    modifier = Modifier.padding(vertical = 2.dp),
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isCurrentCover) Color.White else MaterialTheme.colorScheme.primary,
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -380,14 +619,19 @@ fun ProductDetailDialog(
                         Text("🔍 Buscar catálogo", fontSize = 11.sp)
                     }
 
-                    val sourceForAi = rawPhotoBase64.ifBlank { currentPhotoBase64 }
-                    if (onStylizeWithAi != null && sourceForAi.isNotBlank()) {
+                    val sourceForAiB64 = pendingNewGalleryPhotos.firstOrNull()?.highResBase64?.takeIf { it.isNotBlank() }
+                        ?: rawPhotoBase64.ifBlank { currentPhotoBase64 }
+                    val sourceForAiUrl = currentGalleryUrls.firstOrNull().orEmpty()
+                        .ifBlank { rawPhotoUrl.ifBlank { currentPhotoUrl } }
+                    val canStylize = (onStylizeWithAi != null && sourceForAiB64.isNotBlank()) ||
+                        (onStylizeUrlWithAi != null && sourceForAiUrl.isNotBlank())
+                    if (canStylize) {
                         Button(
                             onClick = {
                                 if (!isStylizingWithAi) {
                                     isStylizingWithAi = true
                                     stylizeStatus = "🪄 Quitando fondo con IA..."
-                                    onStylizeWithAi(sourceForAi) { res ->
+                                    val handleResult: (Result<StudioEnhancedPhoto>) -> Unit = { res ->
                                         isStylizingWithAi = false
                                         if (res.isSuccess) {
                                             val enhanced = res.getOrThrow()
@@ -395,10 +639,15 @@ fun ProductDetailDialog(
                                             currentPhotoUrl = ""
                                             customCoverHighResBase64 = enhanced.highResBase64
                                             isShowingRawPhoto = false
-                                            stylizeStatus = "✨ Fondo eliminado — toca Guardar Cambios para subir a Drive"
+                                            stylizeStatus = "✨ Fondo eliminado — toca Guardar y Cerrar para subir a Drive"
                                         } else {
                                             stylizeStatus = res.exceptionOrNull()?.message ?: "No se pudo estilizar la foto."
                                         }
+                                    }
+                                    if (onStylizeWithAi != null && sourceForAiB64.isNotBlank()) {
+                                        onStylizeWithAi(sourceForAiB64, handleResult)
+                                    } else if (onStylizeUrlWithAi != null && sourceForAiUrl.isNotBlank()) {
+                                        onStylizeUrlWithAi(sourceForAiUrl, handleResult)
                                     }
                                 }
                             },
@@ -994,6 +1243,7 @@ fun ProductDetailDialog(
                                 status = status,
                                 photoBase64 = currentPhotoBase64,
                                 photoUrl = currentPhotoUrl,
+                                galleryPhotoUrls = currentGalleryUrls,
                                 referencePriceUsd = referencePriceUsd,
                                 referencePriceSource = referencePriceSource,
                                 updatedAt = System.currentTimeMillis()
