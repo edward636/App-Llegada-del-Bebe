@@ -84,6 +84,7 @@ fun ConfirmGeminiProductDialog(
     originalCoverHighResBase64: String = "",
     capturedAttachments: List<ScanPhotoAttachment> = emptyList(),
     onStylizeWithAi: ((String, (Result<StudioEnhancedPhoto>) -> Unit) -> Unit)? = null,
+    onEnrichOfficialBrand: ((BabyProduct, (BabyProduct, List<CatalogImageCandidate>, String) -> Unit) -> Unit)? = null,
     onMergeWithDuplicate: ((BabyProduct, Int, BabyProduct) -> Unit)? = null,
     onDismiss: () -> Unit,
     onScanBackPhoto: ((BabyProduct) -> Unit)? = null,
@@ -130,6 +131,8 @@ fun ConfirmGeminiProductDialog(
     var currentPhotoUrl by remember(initialProduct.id, initialProduct.photoUrl) { mutableStateOf(initialProduct.photoUrl) }
     var customCoverHighResBase64 by remember(initialProduct.id) { mutableStateOf("") }
     var isStylizingWithAi by remember { mutableStateOf(false) }
+    var isEnrichingOfficial by remember { mutableStateOf(false) }
+    var officialNotes by remember(initialProduct.id, initialProduct.notes) { mutableStateOf(initialProduct.notes) }
     var stylizeFeedback by remember { mutableStateOf<String?>(null) }
     var stylizeIsError by remember { mutableStateOf(false) }
 
@@ -679,6 +682,45 @@ fun ConfirmGeminiProductDialog(
                         Text(if (showSearchCandidates) "✕ Ocultar" else "🔍 Buscar otra", fontSize = 11.sp)
                     }
 
+                    if (onEnrichOfficialBrand != null) {
+                        OutlinedButton(
+                            onClick = {
+                                if (!isEnrichingOfficial) {
+                                    isEnrichingOfficial = true
+                                    stylizeFeedback = "🌐 Buscando en Google y página oficial de la marca..."
+                                    stylizeIsError = false
+                                    onEnrichOfficialBrand(buildCurrentSnapshot()) { enriched, foundCandidates, statusMsg ->
+                                        isEnrichingOfficial = false
+                                        if (brand.isBlank() && enriched.brand.isNotBlank()) brand = enriched.brand
+                                        if (model.isBlank() && enriched.model.isNotBlank()) model = enriched.model
+                                        if (ingredients.isBlank() && enriched.ingredients.isNotBlank()) ingredients = enriched.ingredients
+                                        if (usefulUntilAge.isBlank() && enriched.usefulUntilAge.isNotBlank()) usefulUntilAge = enriched.usefulUntilAge
+                                        if (risksAndWarnings.isBlank() && enriched.risksAndWarnings.isNotBlank()) risksAndWarnings = enriched.risksAndWarnings
+                                        if (enriched.notes.isNotBlank()) officialNotes = enriched.notes
+                                        if (enriched.geminiOpinion.isNotBlank() && geminiOpinion != enriched.geminiOpinion) {
+                                            geminiOpinion = enriched.geminiOpinion
+                                        }
+                                        if (foundCandidates.isNotEmpty()) {
+                                            val merged = (foundCandidates + searchCandidates).distinctBy { it.imageUrl }
+                                            searchCandidates = merged
+                                        }
+                                        stylizeFeedback = statusMsg
+                                        stylizeIsError = foundCandidates.isEmpty() && enriched.notes == officialNotes && statusMsg.startsWith("No se")
+                                    }
+                                }
+                            },
+                            enabled = !isEnrichingOfficial,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = ButtonDefaults.TextButtonContentPadding
+                        ) {
+                            if (isEnrichingOfficial) {
+                                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            Text("🌐 Ficha oficial", fontSize = 11.sp)
+                        }
+                    }
+
                     if (onPickCoverFromCamera != null) {
                         OutlinedButton(
                             onClick = { onPickCoverFromCamera(buildCurrentSnapshot()) },
@@ -1164,6 +1206,7 @@ fun ConfirmGeminiProductDialog(
                                     countryVariant = countryVariant.trim(),
                                     usefulUntilAge = usefulUntilAge.trim(),
                                     missingInfoPrompt = "",
+                                    notes = officialNotes.trim(),
                                     geminiOpinion = geminiOpinion.trim(),
                                     registeredBy = registeredBy,
                                     updatedAt = System.currentTimeMillis(),

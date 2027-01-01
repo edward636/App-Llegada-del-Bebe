@@ -162,7 +162,10 @@ class EvaluateGrowthReadinessUseCase {
                         checkedCareIds = checkedCareIds,
                         guidance = "Control pediátrico habitual a las 48–72 h tras el alta, tamizaje neonatal (prueba del talón) y vacunas iniciales (BCG / Hepatitis B) según calendario de su pediatra."
                     )
-                )
+                ),
+                owned = owned,
+                diapersByTier = diapersByTier,
+                clothingByStage = clothingByStage
             ),
 
             // 2. 1 A 3 MESES
@@ -196,7 +199,10 @@ class EvaluateGrowthReadinessUseCase {
                         checkedCareIds = checkedCareIds,
                         guidance = "Coloca a Ethan Eduardo boca abajo sobre una superficie firme y supervisada por pocos minutos varias veces al día (despierto) para fortalecer cuello y espalda."
                     )
-                )
+                ),
+                owned = owned,
+                diapersByTier = diapersByTier,
+                clothingByStage = clothingByStage
             ),
 
             // 3. 3 A 6 MESES
@@ -230,7 +236,10 @@ class EvaluateGrowthReadinessUseCase {
                         checkedCareIds = checkedCareIds,
                         guidance = "Limpia suavemente sus encías con una gasita húmeda limpia una vez al día para acostumbrarlo a la rutina de higiene oral."
                     )
-                )
+                ),
+                owned = owned,
+                diapersByTier = diapersByTier,
+                clothingByStage = clothingByStage
             ),
 
             // 4. 6 A 9 MESES
@@ -263,7 +272,10 @@ class EvaluateGrowthReadinessUseCase {
                         checkedCareIds = checkedCareIds,
                         guidance = "Control de los 6 meses con actualización de vacunas e información sobre higiene al erupcionar los primeros dientes."
                     )
-                )
+                ),
+                owned = owned,
+                diapersByTier = diapersByTier,
+                clothingByStage = clothingByStage
             ),
 
             // 5. 9 A 12 MESES
@@ -295,7 +307,10 @@ class EvaluateGrowthReadinessUseCase {
                         checkedCareIds = checkedCareIds,
                         guidance = "Seguimiento de desarrollo motor, lenguaje inicial, alimentación familiar y vacunas del primer año indicadas por su pediatra."
                     )
-                )
+                ),
+                owned = owned,
+                diapersByTier = diapersByTier,
+                clothingByStage = clothingByStage
             )
         )
 
@@ -305,16 +320,106 @@ class EvaluateGrowthReadinessUseCase {
     private fun buildStageSummary(
         stage: BabyGrowthStage,
         inventoryItems: List<GrowthChecklistItem>,
-        clinicalCareItems: List<GrowthChecklistItem>
+        clinicalCareItems: List<GrowthChecklistItem>,
+        owned: List<BabyProduct>,
+        diapersByTier: Map<DiaperSizeTier, List<BabyProduct>>,
+        clothingByStage: Map<BabyGrowthStage?, List<BabyProduct>>
     ): GrowthStageSummary {
         val all = inventoryItems + clinicalCareItems
+        val carriedOver = owned
+            .filter {
+                ProductStageResolver.isMultiStageDurable(it) &&
+                    stage in ProductStageResolver.resolveApplicableStages(it)
+            }
+            .map { it.name.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(10)
+
+        val excessWarnings = detectExcessWarnings(stage, owned, diapersByTier, clothingByStage)
+
         return GrowthStageSummary(
             stage = stage,
             inventoryItems = inventoryItems,
             clinicalCareItems = clinicalCareItems,
             coveredCount = all.count { it.isCovered },
-            totalCount = all.size
+            totalCount = all.size,
+            carriedOverDurableNames = carriedOver,
+            excessWarnings = excessWarnings
         )
+    }
+
+    private fun detectExcessWarnings(
+        stage: BabyGrowthStage,
+        owned: List<BabyProduct>,
+        diapersByTier: Map<DiaperSizeTier, List<BabyProduct>>,
+        clothingByStage: Map<BabyGrowthStage?, List<BabyProduct>>
+    ): List<String> {
+        val warnings = mutableListOf<String>()
+        val stageClothes = clothingByStage[stage].orEmpty().sumOf { it.effectiveTotalUnits }
+        when (stage) {
+            BabyGrowthStage.ARRIVAL_MONTH_1 -> {
+                val rnDiapers = diapersByTier[DiaperSizeTier.RN].orEmpty().sumOf { it.effectiveTotalUnits }
+                if (rnDiapers > 180) {
+                    warnings.add("Pañales RN: $rnDiapers uds (suele sobrar arriba de 180 uds; el bebé cambia rápido a talla P)")
+                }
+                if (stageClothes > 14) {
+                    warnings.add("Ropita RN: $stageClothes prendas (suele quedar pequeña en pocas semanas arriba de 14 prendas)")
+                }
+                val thermometers = owned.count { matchesAny(it, "termómetro", "termometro") }
+                if (thermometers > 2) {
+                    warnings.add("Termómetros: tienes $thermometers registrados (con 1 o 2 suele bastar)")
+                }
+                val nailClippers = owned.count { matchesAny(it, "cortauñas", "cortaunas", "corta uña") }
+                if (nailClippers > 2) {
+                    warnings.add("Cortauñas: tienes $nailClippers registrados (con 1 o 2 suele bastar)")
+                }
+                val colognesAndSoaps = owned.count {
+                    it.category == ProductCategory.WIPES_HYGIENE && matchesAny(it, "colonia", "jab", "shamp", "chamb")
+                }
+                if (colognesAndSoaps > 4) {
+                    warnings.add("Jabones/colonias: $colognesAndSoaps artículos (evita acumular antes de probar tolerancia en su piel)")
+                }
+            }
+            BabyGrowthStage.MONTHS_1_TO_3 -> {
+                val pDiapers = diapersByTier[DiaperSizeTier.P].orEmpty().sumOf { it.effectiveTotalUnits }
+                if (pDiapers > 320) {
+                    warnings.add("Pañales Talla P: $pDiapers uds (sobrepasa el estimado típico de ~320 uds)")
+                }
+                if (stageClothes > 20) {
+                    warnings.add("Ropita 0–3M: $stageClothes prendas (suele sobrar arriba de 20 prendas)")
+                }
+            }
+            BabyGrowthStage.MONTHS_3_TO_6 -> {
+                val mDiapers = diapersByTier[DiaperSizeTier.M].orEmpty().sumOf { it.effectiveTotalUnits }
+                if (mDiapers > 360) {
+                    warnings.add("Pañales Talla M: $mDiapers uds (sobrepasa el estimado típico de ~360 uds)")
+                }
+                if (stageClothes > 20) {
+                    warnings.add("Ropita 3–6M: $stageClothes prendas (suele sobrar arriba de 20 prendas)")
+                }
+            }
+            BabyGrowthStage.MONTHS_6_TO_9 -> {
+                val gDiapers = diapersByTier[DiaperSizeTier.G].orEmpty().sumOf { it.effectiveTotalUnits }
+                if (gDiapers > 320) {
+                    warnings.add("Pañales Talla G: $gDiapers uds (revisa si conviene no seguir comprando antes de probar ajuste)")
+                }
+                if (stageClothes > 18) {
+                    warnings.add("Ropita 6–9M: $stageClothes prendas (suele sobrar arriba de 18 prendas)")
+                }
+            }
+            BabyGrowthStage.MONTHS_9_TO_12 -> {
+                val gXgDiapers = (diapersByTier[DiaperSizeTier.G].orEmpty() + diapersByTier[DiaperSizeTier.XG_PLUS].orEmpty())
+                    .sumOf { it.effectiveTotalUnits }
+                if (gXgDiapers > 320) {
+                    warnings.add("Pañales G/XG: $gXgDiapers uds (sobrepasa el estimado típico de ~320 uds)")
+                }
+                if (stageClothes > 18) {
+                    warnings.add("Ropita 9–12M: $stageClothes prendas (suele sobrar arriba de 18 prendas)")
+                }
+            }
+        }
+        return warnings
     }
 
     private fun inventoryItem(

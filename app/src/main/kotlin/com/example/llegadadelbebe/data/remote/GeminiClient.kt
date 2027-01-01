@@ -1,9 +1,12 @@
 package com.example.llegadadelbebe.data.remote
 
+import com.example.llegadadelbebe.domain.model.BabyGrowthStage
 import com.example.llegadadelbebe.domain.model.BabyProduct
 import com.example.llegadadelbebe.domain.model.ProductCategory
 import com.example.llegadadelbebe.domain.model.ProductSafetyLevel
 import com.example.llegadadelbebe.domain.model.ProductStatus
+import com.example.llegadadelbebe.domain.model.StageGeminiVerdict
+import com.example.llegadadelbebe.domain.model.StageReadinessStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -1008,6 +1011,203 @@ class GeminiClient {
     }
 
     /**
+     * Evalúa una etapa específica de crecimiento (0–1M, 1–3M, 3–6M, 6–9M, 9–12M) indicando
+     * si Edward y Britney están completos, deficientes o tienen cosas de más, teniendo en cuenta
+     * los objetos duraderos multi-etapa ya adquiridos.
+     */
+    suspend fun evaluateGrowthStageReadiness(
+        stage: BabyGrowthStage,
+        stageContextPrompt: String,
+        apiKey: String
+    ): Result<StageGeminiVerdict> = withContext(Dispatchers.IO) {
+        try {
+            val prompt = """
+                Eres un asistente educativo de puericultura y organización familiar acompañando a Edward (Papá) y Britney (Mamá) en Venezuela ante la llegada de su hijo Ethan Eduardo.
+                NO eres médico ni emites diagnósticos: ofrece orientación práctica para organizar compras y evitar gastar de más, recordando confirmar dudas médicas con su pediatra.
+
+                Evalúa ESPECÍFICAMENTE la etapa **${stage.title} (${stage.shortLabel})** (${stage.ageRange}) usando este inventario real:
+                $stageContextPrompt
+
+                Analiza con honestidad:
+                1. Qué ya está BIEN cubierto (incluyendo objetos multi-etapa reutilizables que vienen de etapas anteriores como cuna/corral, termómetro, cortauñas, teteros, coche, etc.).
+                2. Qué está DEFICIENTE o falta en esta etapa.
+                3. Qué tenemos DE MÁS o sobrado (evitar sobrecompra de pañales/ropa que quedan pequeños rápido o duplicados innecesarios).
+                4. Un plan de acción breve y priorizado.
+
+                Responde ÚNICAMENTE con un objeto JSON válido con estas claves exactas:
+                {
+                  "veredicto": "COMPLETE" | "DEFICIENT" | "OVERSTOCKED" | "MIXED",
+                  "titular": "Resumen claro de 1 oración sobre cómo van para ${stage.shortLabel}",
+                  "cubierto_bien": ["ítem 1", "ítem 2"],
+                  "deficientes_faltantes": ["ítem faltante o insuficiente 1"],
+                  "cosas_de_mas": ["exceso o duplicado 1 (o lista vacía si no hay)"],
+                  "multi_etapa_aprovechados": ["Corral Cuna", "Termómetro Digital"],
+                  "plan_accion": "Consejo práctico en 1–2 párrafos breves."
+                }
+            """.trimIndent()
+
+            val requestBody = JSONObject().apply {
+                put("contents", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("parts", JSONArray().apply {
+                            put(JSONObject().put("text", prompt))
+                        })
+                    })
+                })
+                put("generationConfig", JSONObject().apply {
+                    put("response_mime_type", "application/json")
+                    put("temperature", 0.25)
+                })
+            }
+
+            val responseString = executePost(
+                jsonPayload = requestBody.toString(),
+                apiKey = apiKey,
+                profile = GeminiTaskProfile.DEEP_ADVISORY
+            )
+            val root = JSONObject(responseString)
+            val rawText = extractCandidateText(root)
+            Result.success(parseStageGeminiVerdict(stage, rawText))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Busca en Google y páginas oficiales de la marca (vía Google Search Grounding en Gemini)
+     * para obtener especificaciones verificadas (ingredientes/materiales, edad/peso exacto,
+     * modelo oficial) y URLs reales de producto para extraer fotos de catálogo de alta fidelidad.
+     */
+    suspend fun enrichProductFromOfficialBrandWeb(
+        name: String,
+        brand: String,
+        model: String,
+        barcode: String,
+        category: String,
+        apiKey: String
+    ): Result<OfficialBrandLookupResult> = withContext(Dispatchers.IO) {
+        try {
+            val cleanQueryParts = listOf(brand, name, model, barcode.takeIf { it.length >= 8 }.orEmpty())
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase() }
+                .joinToString(" ")
+
+            val prompt = """
+                Busca en Google y preferiblemente en la PÁGINA OFICIAL de la marca información exacta del siguiente producto de bebé (Categoría: $category):
+                "$cleanQueryParts"
+
+                Prioriza la web oficial del fabricante (ej. chicco.com, philips.com/avent, pampers.com, huggies.com, carters.com, mustela.com, johnsonsbaby.com, farmatodo.com.ve, locatel.com.ve).
+                NO inventes datos ni URLs. Si no estás seguro de un campo, déjalo vacío "".
+
+                Responde ÚNICAMENTE con un objeto JSON válido (sin texto adicional fuera del JSON):
+                {
+                  "url_pagina_oficial": "URL exacta de la ficha oficial si la encontraste o ''",
+                  "dominio_oficial": "dominio limpio ej. chicco.com o ''",
+                  "nombre_verificado": "nombre comercial exacto",
+                  "marca_verificada": "marca oficial",
+                  "modelo_verificado": "modelo/presentación/peso exacto",
+                  "ingredientes_o_materiales_exactos": "lista de ingredientes INCI o materiales exactos si figuran en la fuente oficial",
+                  "edad_o_peso_exacto": "rango de edad/peso recomendado por el fabricante (ej. '0m+ hasta 3 años' o '5.5–9.5 kg')",
+                  "notas_seguridad_oficiales": "indicaciones de seguridad o certificaciones (libre de BPA, hipoalergénico, sin alcohol, etc.)",
+                  "resumen_ficha": "resumen breve de 1–2 frases con detalles exactos verificados",
+                  "urls_imagenes_directas": ["URLs https:// directas de foto de producto si las conoces y están verificadas"]
+                }
+            """.trimIndent()
+
+            val buildPayload: (Boolean) -> String = { includeGoogleSearch ->
+                JSONObject().apply {
+                    put("contents", JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("parts", JSONArray().apply {
+                                put(JSONObject().put("text", prompt))
+                            })
+                        })
+                    })
+                    if (includeGoogleSearch) {
+                        put("tools", JSONArray().apply {
+                            put(JSONObject().put("google_search", JSONObject()))
+                        })
+                    }
+                    put("generationConfig", JSONObject().apply {
+                        put("temperature", 0.1)
+                    })
+                }.toString()
+            }
+
+            // Intentar primero con Google Search Grounding; si un modelo rechaza `tools` (HTTP 400), reintentar sin tools
+            val responseString = try {
+                executePost(
+                    jsonPayload = buildPayload(true),
+                    apiKey = apiKey,
+                    profile = GeminiTaskProfile.DEEP_ADVISORY
+                )
+            } catch (e: GeminiApiException) {
+                if (e.httpCode == 400) {
+                    executePost(
+                        jsonPayload = buildPayload(false),
+                        apiKey = apiKey,
+                        profile = GeminiTaskProfile.DEEP_ADVISORY
+                    )
+                } else {
+                    throw e
+                }
+            }
+
+            val root = JSONObject(responseString)
+            val groundingPairs = extractGroundingUrls(root)
+            val rawText = extractCandidateText(root)
+            val json = runCatching { extractCleanJsonObject(rawText) }.getOrNull() ?: JSONObject()
+
+            val brandToken = brand.lowercase().replace(Regex("[^a-z0-9]"), "")
+            val prioritizedPages = groundingPairs
+                .sortedByDescending { (label, uri) ->
+                    if (brandToken.length >= 3 &&
+                        (label.lowercase().contains(brandToken) || uri.lowercase().contains(brandToken))
+                    ) 1 else 0
+                }
+
+            val jsonOfficialUrl = json.optString("url_pagina_oficial", "").trim()
+            val allCandidatePages = mutableListOf<String>()
+            if (jsonOfficialUrl.startsWith("http")) allCandidatePages.add(jsonOfficialUrl)
+            prioritizedPages.forEach { (_, uri) ->
+                if (uri.startsWith("http") && uri !in allCandidatePages) allCandidatePages.add(uri)
+            }
+
+            val directImgs = mutableListOf<String>()
+            val imgArr = json.optJSONArray("urls_imagenes_directas")
+            if (imgArr != null) {
+                for (i in 0 until imgArr.length()) {
+                    val u = imgArr.optString(i, "").trim()
+                    if (u.startsWith("http") && u !in directImgs) directImgs.add(u)
+                }
+            }
+
+            val officialDomain = json.optString("dominio_oficial", "").trim().ifBlank {
+                prioritizedPages.firstOrNull()?.first.orEmpty()
+            }
+
+            Result.success(
+                OfficialBrandLookupResult(
+                    officialPageUrl = allCandidatePages.firstOrNull().orEmpty(),
+                    officialSourceDomain = officialDomain,
+                    verifiedName = json.optString("nombre_verificado", "").trim(),
+                    verifiedBrand = json.optString("marca_verificada", "").trim(),
+                    verifiedModel = json.optString("modelo_verificado", "").trim(),
+                    exactIngredientsOrMaterials = json.optString("ingredientes_o_materiales_exactos", "").trim(),
+                    exactAgeOrWeightRange = json.optString("edad_o_peso_exacto", "").trim(),
+                    exactSafetyNotes = json.optString("notas_seguridad_oficiales", "").trim(),
+                    exactSummary = json.optString("resumen_ficha", "").trim(),
+                    candidatePageUrls = allCandidatePages.take(6),
+                    candidateImageUrls = directImgs.take(6)
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Genera un diagnóstico o reporte textual completo a partir de un prompt estructurado.
      */
     suspend fun generateTextDiagnosis(
@@ -1081,6 +1281,73 @@ class GeminiClient {
         }
 
         /**
+         * Parsea la respuesta JSON de evaluación de etapa de crecimiento emitida por Gemini.
+         */
+        internal fun parseStageGeminiVerdict(stage: BabyGrowthStage, rawText: String): StageGeminiVerdict {
+            val clean = rawText.trim()
+                .removePrefix("```json")
+                .removePrefix("```JSON")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val start = clean.indexOf('{')
+            val end = clean.lastIndexOf('}')
+            val json = if (start != -1 && end > start) {
+                JSONObject(clean.substring(start, end + 1))
+            } else {
+                JSONObject(clean)
+            }
+
+            val rawStatus = json.optString("veredicto", "DEFICIENT").uppercase().trim()
+            val status = runCatching { StageReadinessStatus.valueOf(rawStatus) }
+                .getOrDefault(StageReadinessStatus.DEFICIENT)
+
+            fun readStringList(key: String): List<String> {
+                val arr = json.optJSONArray(key) ?: return emptyList()
+                val out = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i, "").trim()
+                    if (v.isNotBlank()) out.add(v)
+                }
+                return out
+            }
+
+            return StageGeminiVerdict(
+                stage = stage,
+                status = status,
+                headline = json.optString("titular", "Evaluación completada para ${stage.title}").trim(),
+                coveredWell = readStringList("cubierto_bien"),
+                missingOrDeficient = readStringList("deficientes_faltantes"),
+                excessOrRedundant = readStringList("cosas_de_mas"),
+                multiStageCarriedOver = readStringList("multi_etapa_aprovechados"),
+                actionAdvice = json.optString("plan_accion", "").trim()
+            )
+        }
+
+        /**
+         * Extrae pares (title/domain, uri) de `candidates[0].groundingMetadata.groundingChunks[].web`.
+         */
+        internal fun extractGroundingUrls(root: JSONObject): List<Pair<String, String>> {
+            val candidates = root.optJSONArray("candidates") ?: return emptyList()
+            if (candidates.length() == 0) return emptyList()
+            val grounding = candidates.optJSONObject(0)?.optJSONObject("groundingMetadata") ?: return emptyList()
+            val chunks = grounding.optJSONArray("groundingChunks") ?: return emptyList()
+            val out = mutableListOf<Pair<String, String>>()
+            val seen = mutableSetOf<String>()
+            for (i in 0 until chunks.length()) {
+                val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
+                val uri = web.optString("uri", "").trim()
+                if (!uri.startsWith("http") || uri in seen) continue
+                val label = web.optString("domain", "")
+                    .ifBlank { web.optString("title", "") }
+                    .trim()
+                seen.add(uri)
+                out.add(label to uri)
+            }
+            return out
+        }
+
+        /**
          * Extrae el texto final de respuesta omitiendo partes internas de razonamiento (`thought: true`).
          */
         internal fun extractCandidateText(root: JSONObject): String {
@@ -1146,4 +1413,18 @@ data class MultiPhotoProductResult(
     val bestCoverPhotoIndex: Int,
     val onlyBarcodeOrLabel: Boolean,
     val catalogSearchQuery: String
+)
+
+data class OfficialBrandLookupResult(
+    val officialPageUrl: String = "",
+    val officialSourceDomain: String = "",
+    val verifiedName: String = "",
+    val verifiedBrand: String = "",
+    val verifiedModel: String = "",
+    val exactIngredientsOrMaterials: String = "",
+    val exactAgeOrWeightRange: String = "",
+    val exactSafetyNotes: String = "",
+    val exactSummary: String = "",
+    val candidatePageUrls: List<String> = emptyList(),
+    val candidateImageUrls: List<String> = emptyList()
 )

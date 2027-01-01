@@ -94,6 +94,7 @@ fun ProductDetailDialog(
     onPickNewCoverGallery: (() -> Unit)? = null,
     onStylizeWithAi: ((String, (Result<StudioEnhancedPhoto>) -> Unit) -> Unit)? = null,
     onStylizeUrlWithAi: ((String, (Result<StudioEnhancedPhoto>) -> Unit) -> Unit)? = null,
+    onEnrichOfficialBrand: ((BabyProduct, (BabyProduct, List<CatalogImageCandidate>, String) -> Unit) -> Unit)? = null,
     onUpdateProductWithMedia: ((BabyProduct, String, String) -> Unit)? = null,
     onUpdateProduct: (BabyProduct) -> Unit,
     onDeleteProduct: (String) -> Unit
@@ -128,6 +129,8 @@ fun ProductDetailDialog(
     var currentGalleryUrls by remember(product.id, product.galleryPhotoUrls) { mutableStateOf(product.galleryPhotoUrls) }
     var customCoverHighResBase64 by remember(product.id) { mutableStateOf("") }
     var isStylizingWithAi by remember { mutableStateOf(false) }
+    var isEnrichingOfficial by remember { mutableStateOf(false) }
+    var enrichedProductState by remember(product.id) { mutableStateOf(product) }
     var stylizeStatus by remember { mutableStateOf<String?>(null) }
     var isShowingRawPhoto by remember { mutableStateOf(false) }
     val rawPhotoBase64 = product.rawPhotoBase64
@@ -601,7 +604,7 @@ fun ProductDetailDialog(
                                         brand = product.brand,
                                         model = product.model,
                                         barcode = product.barcode,
-                                        maxTotal = 8
+                                        maxTotal = 12
                                     )
                                     searchCandidates = found
                                     showCandidatesRow = found.isNotEmpty()
@@ -617,6 +620,35 @@ fun ProductDetailDialog(
                             Spacer(modifier = Modifier.width(4.dp))
                         }
                         Text("🔍 Buscar catálogo", fontSize = 11.sp)
+                    }
+
+                    if (onEnrichOfficialBrand != null) {
+                        OutlinedButton(
+                            onClick = {
+                                if (!isEnrichingOfficial) {
+                                    isEnrichingOfficial = true
+                                    stylizeStatus = "🌐 Buscando en Google y página oficial de la marca..."
+                                    onEnrichOfficialBrand(enrichedProductState) { enriched, foundCandidates, statusMsg ->
+                                        isEnrichingOfficial = false
+                                        enrichedProductState = enriched
+                                        if (foundCandidates.isNotEmpty()) {
+                                            searchCandidates = (foundCandidates + searchCandidates).distinctBy { it.imageUrl }
+                                            showCandidatesRow = true
+                                        }
+                                        stylizeStatus = statusMsg
+                                    }
+                                }
+                            },
+                            enabled = !isEnrichingOfficial,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            if (isEnrichingOfficial) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            Text("🌐 Ficha oficial", fontSize = 11.sp)
+                        }
                     }
 
                     val sourceForAiB64 = pendingNewGalleryPhotos.firstOrNull()?.highResBase64?.takeIf { it.isNotBlank() }
@@ -1235,7 +1267,7 @@ fun ProductDetailDialog(
                     Button(
                         onClick = {
                             val totalUnits = packageCount * effectiveUnits
-                            val updatedProd = product.copy(
+                            val updatedProd = enrichedProductState.copy(
                                 packageCount = packageCount,
                                 unitsPerPackage = effectiveUnits,
                                 quantityCurrent = totalUnits,

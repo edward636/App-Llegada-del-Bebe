@@ -94,8 +94,28 @@ data class GrowthStageSummary(
     val inventoryItems: List<GrowthChecklistItem>,
     val clinicalCareItems: List<GrowthChecklistItem>,
     val coveredCount: Int,
-    val totalCount: Int
+    val totalCount: Int,
+    val carriedOverDurableNames: List<String> = emptyList(),
+    val excessWarnings: List<String> = emptyList()
 ) {
     val progressPercent: Float
         get() = if (totalCount > 0) (coveredCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f) else 0f
 }
+
+enum class StageReadinessStatus(val label: String, val emoji: String) {
+    COMPLETE("Completos para esta etapa", "✅"),
+    DEFICIENT("Faltan esenciales", "⚠️"),
+    OVERSTOCKED("Tenemos cosas de más", "📦"),
+    MIXED("Faltan esenciales y hay excesos", "⚖️")
+}
+
+data class StageGeminiVerdict(
+    val stage: BabyGrowthStage,
+    val status: StageReadinessStatus,
+    val headline: String,
+    val coveredWell: List<String> = emptyList(),
+    val missingOrDeficient: List<String> = emptyList(),
+    val excessOrRedundant: List<String> = emptyList(),
+    val multiStageCarriedOver: List<String> = emptyList(),
+    val actionAdvice: String = ""
+)

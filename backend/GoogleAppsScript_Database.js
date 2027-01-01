@@ -206,10 +206,10 @@ function getOrCreateSheet(sheetName) {
       case SHEET_CONFIG:
         sheet.appendRow(["versionCode", "versionName", "apkUrl", "changelog", "updatedAt"]);
         sheet.appendRow([
-          35,
-          "1.9.1",
-          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.1/app-release.apk",
-          "Actualización v1.9.1: Galería de fotos reales subidas a Gemini en confirmación, detalle y zoom a pantalla completa.",
+          36,
+          "1.10.0",
+          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.10.0/app-release.apk",
+          "Actualización v1.10.0: Filtro por etapas con objetos multi-etapa, evaluación Gemini por etapa (completo/falta/sobra) y búsqueda ampliada en Google + páginas oficiales de marca.",
           new Date().toISOString()
         ]);
         sheet.getRange(1, 1, 1, 5).setFontWeight("bold").setBackground("#D8F3DC");
@@ -234,28 +234,28 @@ function doGet(e) {
     try {
       const configSheet = getOrCreateSheet(SHEET_CONFIG);
       let vCode = Number(configSheet.getRange(2, 1).getValue()) || 0;
-      if (vCode < 35) {
+      if (vCode < 36) {
         configSheet.getRange(2, 1, 1, 5).setValues([[
-          35,
-          "1.9.1",
-          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.1/app-release.apk",
-          "Actualización v1.9.1: Galería de fotos reales subidas a Gemini en confirmación, detalle y zoom a pantalla completa.",
+          36,
+          "1.10.0",
+          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.10.0/app-release.apk",
+          "Actualización v1.10.0: Filtro por etapas con objetos multi-etapa, evaluación Gemini por etapa (completo/falta/sobra) y búsqueda ampliada en Google + páginas oficiales de marca.",
           new Date().toISOString()
         ]]);
       }
       const row = configSheet.getRange(2, 1, 1, 5).getValues()[0];
       return jsonResponse({
-        latestVersionCode: Number(row[0]) || 35,
-        latestVersionName: String(row[1]) || "1.9.1",
-        apkUrl: String(row[2]) || "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.1/app-release.apk",
-        changelog: String(row[3]) || "Actualización v1.9.1 oficial disponible."
+        latestVersionCode: Number(row[0]) || 36,
+        latestVersionName: String(row[1]) || "1.10.0",
+        apkUrl: String(row[2]) || "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.10.0/app-release.apk",
+        changelog: String(row[3]) || "Actualización v1.10.0 oficial disponible."
       });
     } catch (err) {
       return jsonResponse({
-        latestVersionCode: 35,
-        latestVersionName: "1.9.1",
-        apkUrl: "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.1/app-release.apk",
-        changelog: "Actualización v1.9.1 oficial disponible."
+        latestVersionCode: 36,
+        latestVersionName: "1.10.0",
+        apkUrl: "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.10.0/app-release.apk",
+        changelog: "Actualización v1.10.0 oficial disponible."
       });
     }
   }

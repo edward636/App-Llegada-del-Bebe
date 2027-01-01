@@ -18,13 +18,16 @@ import com.example.llegadadelbebe.data.remote.DrivePhotoUploadResult
 import com.example.llegadadelbebe.data.remote.GoogleSheetsService
 import com.example.llegadadelbebe.data.repository.BabyInventoryRepository
 import com.example.llegadadelbebe.data.repository.CloudSyncStatus
+import com.example.llegadadelbebe.domain.model.BabyGrowthStage
 import com.example.llegadadelbebe.domain.model.BabyProduct
 import com.example.llegadadelbebe.domain.model.ProductCategory
 import com.example.llegadadelbebe.domain.model.ProductStatus
+import com.example.llegadadelbebe.domain.usecase.ProductStageResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -82,6 +85,9 @@ class InventoryViewModel(
     private val _selectedCategory = MutableStateFlow<ProductCategory?>(null)
     val selectedCategory: StateFlow<ProductCategory?> = _selectedCategory.asStateFlow()
 
+    private val _selectedStage = MutableStateFlow<BabyGrowthStage?>(null)
+    val selectedStage: StateFlow<BabyGrowthStage?> = _selectedStage.asStateFlow()
+
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
@@ -91,13 +97,28 @@ class InventoryViewModel(
     private val _isAnalyzingPhoto = MutableStateFlow(false)
     val isAnalyzingPhoto: StateFlow<Boolean> = _isAnalyzingPhoto.asStateFlow()
 
+    val stageProductCounts: StateFlow<Map<BabyGrowthStage, Int>> = combine(
+        repository.products,
+        _selectedCategory
+    ) { products, _ ->
+        BabyGrowthStage.entries.associateWith { stage ->
+            products.count { stage in ProductStageResolver.resolveApplicableStages(it) }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyMap()
+    )
+
     val filteredProducts: StateFlow<List<BabyProduct>> = combine(
         repository.products,
         _selectedCategory,
+        _selectedStage,
         _searchQuery
-    ) { products, category, query ->
+    ) { products, category, stage, query ->
         products.filter { product ->
             val matchesCategory = category == null || product.category == category
+            val matchesStage = stage == null || stage in ProductStageResolver.resolveApplicableStages(product)
             val matchesQuery = query.isBlank() ||
                     product.name.contains(query, ignoreCase = true) ||
                     product.brand.contains(query, ignoreCase = true) ||
@@ -105,7 +126,7 @@ class InventoryViewModel(
                     product.ingredients.contains(query, ignoreCase = true) ||
                     product.risksAndWarnings.contains(query, ignoreCase = true) ||
                     product.manufacturedIn.contains(query, ignoreCase = true)
-            matchesCategory && matchesQuery
+            matchesCategory && matchesStage && matchesQuery
         }
     }.stateIn(
         scope = viewModelScope,
@@ -117,6 +138,10 @@ class InventoryViewModel(
 
     fun selectCategory(category: ProductCategory?) {
         _selectedCategory.value = category
+    }
+
+    fun selectStage(stage: BabyGrowthStage?) {
+        _selectedStage.value = stage
     }
 
     fun updateSearchQuery(query: String) {
@@ -291,14 +316,56 @@ class InventoryViewModel(
                     brand = extracted.brand.ifBlank { obfHit?.brand.orEmpty() }
                 )
 
-                // Carrusel multi-tienda en paralelo (Farmatodo VE, Locatel VE, Farmatodo CO, OBF, Bing Async)
+                // En paralelo (máx 8 s): buscar ficha oficial de la marca vía Google Search Grounding
+                val officialLookup = if (apiKey.isNotBlank()) {
+                    withTimeoutOrNull(8000L) {
+                        runCatching {
+                            geminiClient.enrichProductFromOfficialBrandWeb(
+                                name = extracted.name,
+                                brand = extracted.brand,
+                                model = extracted.model,
+                                barcode = finalBarcode,
+                                category = extracted.category.displayName,
+                                apiKey = apiKey
+                            ).getOrNull()
+                        }.getOrNull()
+                    }
+                } else null
+
+                if (officialLookup != null) {
+                    val domainNote = officialLookup.officialSourceDomain
+                        .takeIf { it.isNotBlank() }
+                        ?.let { "🌐 Fuente oficial: $it" }
+                        .orEmpty()
+                    val updatedNotes = if (domainNote.isNotBlank() && !extracted.notes.contains(domainNote)) {
+                        listOf(extracted.notes, domainNote).filter { it.isNotBlank() }.joinToString("\n")
+                    } else extracted.notes
+                    extracted = extracted.copy(
+                        model = extracted.model.ifBlank { officialLookup.verifiedModel },
+                        ingredients = extracted.ingredients.ifBlank { officialLookup.exactIngredientsOrMaterials },
+                        usefulUntilAge = extracted.usefulUntilAge.ifBlank { officialLookup.exactAgeOrWeightRange },
+                        risksAndWarnings = extracted.risksAndWarnings.ifBlank { officialLookup.exactSafetyNotes },
+                        notes = updatedNotes
+                    )
+                }
+
+                val extraPages = officialLookup?.candidatePageUrls?.map {
+                    (officialLookup.officialSourceDomain.ifBlank { "Oficial" }) to it
+                }.orEmpty()
+                val extraImgs = officialLookup?.candidateImageUrls?.map {
+                    (officialLookup.officialSourceDomain.ifBlank { "⭐ Oficial" }) to it
+                }.orEmpty()
+
+                // Carrusel multi-tienda ampliado + páginas oficiales (Google Grounding, Farmatodo VE/CO, Locatel, UPCitemdb, OBF, Bing Async)
                 val candidates = CatalogImageFetcher.searchCatalogCandidates(
                     name = extracted.name,
                     brand = extracted.brand,
                     model = extracted.model,
                     barcode = finalBarcode,
                     searchHint = multiResult.catalogSearchQuery,
-                    maxTotal = 8
+                    extraPageUrls = extraPages,
+                    extraImageUrls = extraImgs,
+                    maxTotal = 12
                 )
 
                 val bestUserCover = selectBestUserCover(attachments, multiResult.bestCoverPhotoIndex)?.thumbBase64.orEmpty()
@@ -366,6 +433,90 @@ class InventoryViewModel(
                     onComplete(null)
                 }
             }
+        }
+    }
+
+    /**
+     * Busca la ficha oficial del fabricante en Google y páginas oficiales de la marca,
+     * extrae especificaciones verificadas sin sobreescribir datos ya completos y
+     * amplía el carrusel de imágenes de catálogo (hasta 12 candidatos).
+     */
+    fun enrichProductWithOfficialBrand(
+        product: BabyProduct,
+        apiKey: String,
+        onComplete: (BabyProduct, List<CatalogImageCandidate>, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val lookupRes = if (apiKey.isNotBlank()) {
+                geminiClient.enrichProductFromOfficialBrandWeb(
+                    name = product.name,
+                    brand = product.brand,
+                    model = product.model,
+                    barcode = product.barcode,
+                    category = product.category.displayName,
+                    apiKey = apiKey
+                )
+            } else {
+                Result.failure(IllegalArgumentException("Sin clave Gemini configurada"))
+            }
+
+            val lookup = lookupRes.getOrNull()
+            val extraPages = lookup?.candidatePageUrls?.map {
+                (lookup.officialSourceDomain.ifBlank { "Oficial" }) to it
+            }.orEmpty()
+            val extraImgs = lookup?.candidateImageUrls?.map {
+                (lookup.officialSourceDomain.ifBlank { "⭐ Oficial" }) to it
+            }.orEmpty()
+
+            val searchName = lookup?.verifiedName?.ifBlank { product.name } ?: product.name
+            val searchBrand = lookup?.verifiedBrand?.ifBlank { product.brand } ?: product.brand
+            val searchModel = lookup?.verifiedModel?.ifBlank { product.model } ?: product.model
+
+            val candidates = CatalogImageFetcher.searchCatalogCandidates(
+                name = searchName,
+                brand = searchBrand,
+                model = searchModel,
+                barcode = product.barcode,
+                extraPageUrls = extraPages,
+                extraImageUrls = extraImgs,
+                maxTotal = 12
+            )
+
+            val enrichedProduct = if (lookup != null) {
+                val sourceTag = lookup.officialSourceDomain.ifBlank {
+                    lookup.officialPageUrl.take(40)
+                }
+                val newNotes = if (sourceTag.isNotBlank() && !product.notes.contains(sourceTag)) {
+                    listOf(product.notes, "🌐 Fuente oficial: $sourceTag")
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n")
+                } else product.notes
+                val newOpinion = if (lookup.exactSummary.isNotBlank() && !product.geminiOpinion.contains(lookup.exactSummary.take(20))) {
+                    listOf(product.geminiOpinion, "🌐 Dato oficial: ${lookup.exactSummary}")
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n\n")
+                } else product.geminiOpinion
+
+                product.copy(
+                    brand = product.brand.ifBlank { lookup.verifiedBrand },
+                    model = product.model.ifBlank { lookup.verifiedModel },
+                    ingredients = product.ingredients.ifBlank { lookup.exactIngredientsOrMaterials },
+                    usefulUntilAge = product.usefulUntilAge.ifBlank { lookup.exactAgeOrWeightRange },
+                    risksAndWarnings = product.risksAndWarnings.ifBlank { lookup.exactSafetyNotes },
+                    notes = newNotes,
+                    geminiOpinion = newOpinion
+                )
+            } else product
+
+            val statusMsg = when {
+                lookup != null && lookup.officialSourceDomain.isNotBlank() ->
+                    "✅ Ficha oficial encontrada en ${lookup.officialSourceDomain} (${candidates.size} imágenes)"
+                candidates.isNotEmpty() ->
+                    "🌐 Se encontraron ${candidates.size} imágenes en Google, Farmatodo, Locatel y tiendas online"
+                else ->
+                    "No se encontraron imágenes adicionales ni ficha oficial para este producto."
+            }
+            onComplete(enrichedProduct, candidates, statusMsg)
         }
     }
 

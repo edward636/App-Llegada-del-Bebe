@@ -71,6 +71,8 @@ import com.example.llegadadelbebe.domain.model.HospitalBagCheckItem
 import com.example.llegadadelbebe.domain.model.HospitalBagSection
 import com.example.llegadadelbebe.domain.model.ProductCategory
 import com.example.llegadadelbebe.domain.model.ProductStatus
+import com.example.llegadadelbebe.domain.model.StageGeminiVerdict
+import com.example.llegadadelbebe.domain.model.StageReadinessStatus
 import com.example.llegadadelbebe.domain.model.StockStatus
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -88,6 +90,9 @@ fun ConsumablesAuditScreen(
     val isLoading by viewModel.isLoadingAdvice.collectAsStateWithLifecycle()
     val checkedHospitalBagItemIds by viewModel.checkedBagIds.collectAsStateWithLifecycle()
     val growthStages by viewModel.growthStages.collectAsStateWithLifecycle()
+    val stageVerdicts by viewModel.stageVerdicts.collectAsStateWithLifecycle()
+    val evaluatingStage by viewModel.evaluatingStage.collectAsStateWithLifecycle()
+    val stageEvalError by viewModel.stageEvalError.collectAsStateWithLifecycle()
 
     // 0 = Plan por Etapas, 1 = En casa, 2 = Maleta clínica, 3 = Más adelante
     var selectedSection by remember { mutableIntStateOf(0) }
@@ -179,7 +184,11 @@ fun ConsumablesAuditScreen(
                     GrowthStageChecklistSection(
                         stages = growthStages,
                         selectedStageIndex = selectedStageIndex,
+                        stageVerdicts = stageVerdicts,
+                        evaluatingStage = evaluatingStage,
+                        stageEvalError = stageEvalError,
                         onSelectStage = { selectedStageIndex = it },
+                        onEvaluateStage = { stage -> viewModel.evaluateStageWithGemini(stage, apiKey) },
                         onToggleCareItem = { viewModel.toggleCareChecklistItem(it) }
                     )
                 }
@@ -289,7 +298,11 @@ fun ConsumablesAuditScreen(
 fun GrowthStageChecklistSection(
     stages: List<GrowthStageSummary>,
     selectedStageIndex: Int,
+    stageVerdicts: Map<BabyGrowthStage, StageGeminiVerdict> = emptyMap(),
+    evaluatingStage: BabyGrowthStage? = null,
+    stageEvalError: String? = null,
     onSelectStage: (Int) -> Unit,
+    onEvaluateStage: (BabyGrowthStage) -> Unit = {},
     onToggleCareItem: (String) -> Unit
 ) {
     if (stages.isEmpty()) return
@@ -407,6 +420,217 @@ fun GrowthStageChecklistSection(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
+                }
+            }
+        }
+
+        // Objetos multi-etapa reutilizables que aplican a esta etapa
+        if (activeStage.carriedOverDurableNames.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = maternal.infoBg,
+                border = BorderStroke(1.dp, maternal.infoText.copy(alpha = 0.25f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "♾️ Objetos multi-etapa que ya te sirven aquí (${activeStage.carriedOverDurableNames.size}):",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = maternal.infoText
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        activeStage.carriedOverDurableNames.forEach { durableName ->
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surface
+                            ) {
+                                Text(
+                                    text = durableName,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    fontSize = 10.sp,
+                                    color = maternal.infoText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Alertas automáticas de posible exceso
+        if (activeStage.excessWarnings.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = maternal.warningBg,
+                border = BorderStroke(1.dp, maternal.warningBorder)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "📦 Posibles excesos detectados en ${activeStage.stage.shortLabel}:",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = maternal.warningText
+                    )
+                    activeStage.excessWarnings.forEach { warn ->
+                        Text(
+                            text = "• $warn",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = maternal.warningText,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        // Tarjeta de Evaluación Inteligente por Etapa con Gemini
+        val activeVerdict = stageVerdicts[activeStage.stage]
+        val isEvaluatingThisStage = evaluatingStage == activeStage.stage
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "🤖 Evaluación Gemini — Etapa ${activeStage.stage.shortLabel}",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isEvaluatingThisStage) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    }
+                }
+
+                if (activeVerdict != null) {
+                    val (pillBg, pillFg) = when (activeVerdict.status) {
+                        StageReadinessStatus.COMPLETE -> maternal.successBg to maternal.successText
+                        StageReadinessStatus.DEFICIENT -> maternal.dangerBg to maternal.dangerText
+                        StageReadinessStatus.OVERSTOCKED -> maternal.warningBg to maternal.warningText
+                        StageReadinessStatus.MIXED -> maternal.infoBg to maternal.infoText
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = pillBg
+                    ) {
+                        Text(
+                            text = "${activeVerdict.status.emoji} ${activeVerdict.status.label}",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = pillFg
+                        )
+                    }
+                    Text(
+                        text = activeVerdict.headline,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    if (activeVerdict.coveredWell.isNotEmpty()) {
+                        Text(
+                            text = "✅ Bien cubierto:\n" + activeVerdict.coveredWell.joinToString("\n") { "• $it" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = maternal.successText,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    if (activeVerdict.missingOrDeficient.isNotEmpty()) {
+                        Text(
+                            text = "⚠️ Deficiente / Falta:\n" + activeVerdict.missingOrDeficient.joinToString("\n") { "• $it" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = maternal.dangerText,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    if (activeVerdict.excessOrRedundant.isNotEmpty()) {
+                        Text(
+                            text = "📦 Cosas de más:\n" + activeVerdict.excessOrRedundant.joinToString("\n") { "• $it" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = maternal.warningText,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    if (activeVerdict.multiStageCarriedOver.isNotEmpty()) {
+                        Text(
+                            text = "♾️ Multi-etapa aprovechados:\n" + activeVerdict.multiStageCarriedOver.joinToString("\n") { "• $it" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = maternal.infoText,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    if (activeVerdict.actionAdvice.isNotBlank()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                        ) {
+                            Text(
+                                text = "💡 Plan de acción: ${activeVerdict.actionAdvice}",
+                                modifier = Modifier.padding(10.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Gemini analiza si estás completo, deficiente o si tienes cosas de más para ${activeStage.stage.title}, considerando tus objetos multi-etapa reutilizables.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (!stageEvalError.isNullOrBlank()) {
+                    Text(
+                        text = stageEvalError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = maternal.dangerText
+                    )
+                }
+
+                Button(
+                    onClick = { onEvaluateStage(activeStage.stage) },
+                    enabled = !isEvaluatingThisStage,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        if (activeVerdict == null) {
+                            "Evaluar etapa ${activeStage.stage.shortLabel} con Gemini"
+                        } else {
+                            "Re-evaluar etapa ${activeStage.stage.shortLabel}"
+                        },
+                        fontSize = 12.sp
+                    )
                 }
             }
         }

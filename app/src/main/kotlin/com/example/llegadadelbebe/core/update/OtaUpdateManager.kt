@@ -53,9 +53,9 @@ object OtaUpdateManager {
                 @Suppress("DEPRECATION")
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }
-            pInfo.versionName ?: "1.9.1"
+            pInfo.versionName ?: "1.10.0"
         } catch (_: Exception) {
-            "1.9.1"
+            "1.10.0"
         }
     }
 
@@ -77,7 +77,7 @@ object OtaUpdateManager {
                 pInfo.versionCode
             }
         } catch (_: Exception) {
-            35
+            36
         }
     }
 

@@ -4,12 +4,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.llegadadelbebe.data.remote.GeminiClient
 import com.example.llegadadelbebe.data.repository.BabyInventoryRepository
+import com.example.llegadadelbebe.domain.model.BabyGrowthStage
 import com.example.llegadadelbebe.domain.model.BabyProduct
 import com.example.llegadadelbebe.domain.model.ConsumablesAuditSummary
 import com.example.llegadadelbebe.domain.model.GrowthStageSummary
 import com.example.llegadadelbebe.domain.model.ProductStatus
+import com.example.llegadadelbebe.domain.model.StageGeminiVerdict
 import com.example.llegadadelbebe.domain.usecase.EvaluateConsumablesUseCase
 import com.example.llegadadelbebe.domain.usecase.EvaluateGrowthReadinessUseCase
+import com.example.llegadadelbebe.domain.usecase.ProductStageResolver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -133,7 +136,86 @@ class ConsumablesAuditViewModel(
     private val _isLoadingAdvice = MutableStateFlow(false)
     val isLoadingAdvice: StateFlow<Boolean> = _isLoadingAdvice.asStateFlow()
 
+    private val _stageVerdicts = MutableStateFlow<Map<BabyGrowthStage, StageGeminiVerdict>>(emptyMap())
+    val stageVerdicts: StateFlow<Map<BabyGrowthStage, StageGeminiVerdict>> = _stageVerdicts.asStateFlow()
+
+    private val _evaluatingStage = MutableStateFlow<BabyGrowthStage?>(null)
+    val evaluatingStage: StateFlow<BabyGrowthStage?> = _evaluatingStage.asStateFlow()
+
+    private val _stageEvalError = MutableStateFlow<String?>(null)
+    val stageEvalError: StateFlow<String?> = _stageEvalError.asStateFlow()
+
     val products: StateFlow<List<BabyProduct>> = repository.products
+
+    fun evaluateStageWithGemini(stage: BabyGrowthStage, apiKey: String) {
+        if (apiKey.isBlank()) {
+            _stageEvalError.value = "Configura tu clave API de Gemini en Ajustes para evaluar esta etapa."
+            return
+        }
+        viewModelScope.launch {
+            _evaluatingStage.value = stage
+            _stageEvalError.value = null
+
+            val stageSummary = growthStages.value.firstOrNull { it.stage == stage }
+            val owned = repository.products.value.filter { it.status != ProductStatus.PENDING }
+            val applicable = owned.filter { stage in ProductStageResolver.resolveApplicableStages(it) }
+            val specificItems = applicable.filterNot { ProductStageResolver.isMultiStageDurable(it) }
+            val multiStageItems = applicable.filter { ProductStageResolver.isMultiStageDurable(it) }
+
+            val checklistLines = stageSummary?.let { st ->
+                (st.inventoryItems + st.clinicalCareItems).joinToString("\n") { item ->
+                    val statusTag = if (item.isCovered) "LISTO" else if (item.currentInInventory > 0) "PARCIAL" else "FALTA"
+                    "- [$statusTag] ${item.title}: ${item.currentInInventory}/${item.minimumTarget} (${item.minimumLabel})"
+                }
+            }.orEmpty()
+
+            val specificText = specificItems.joinToString("\n") {
+                "- ${it.name} (${it.brand}): ${it.displayQuantityLabel}, Talla ${it.stageSize.ifBlank { "Única" }}"
+            }.ifBlank { "- Ninguno específico registrado aún." }
+
+            val multiStageText = multiStageItems.joinToString("\n") {
+                "- ${it.name} (útil ${ProductStageResolver.stageRangeLabel(it)}): ${it.displayQuantityLabel}"
+            }.ifBlank { "- Ningún artículo multi-etapa registrado aún." }
+
+            val excessText = stageSummary?.excessWarnings.orEmpty()
+                .joinToString("\n") { "- $it" }
+                .ifBlank { "- Sin alertas automáticas de exceso." }
+
+            val lmp = localPreferences?.getLmpDate() ?: com.example.llegadadelbebe.core.storage.LocalPreferences.DEFAULT_LMP_DATE
+            val stats = com.example.llegadadelbebe.core.util.PregnancyCalculator.calculateFromLmp(lmp)
+            val bagLine = if (stage == BabyGrowthStage.ARRIVAL_MONTH_1) {
+                val checkedCount = _checkedBagIds.value.size
+                "- Maleta clínica: $checkedCount ítems marcados como empacados."
+            } else ""
+
+            val contextPrompt = """
+                Contexto familiar: Ethan Eduardo (Semana ${stats.currentWeeks} + ${stats.currentDays}d, faltan ${stats.daysRemaining} días para la FPP).
+                $bagLine
+
+                CHECKLIST DE LA ETAPA ${stage.shortLabel}:
+                $checklistLines
+
+                ARTÍCULOS ESPECÍFICOS DE ESTA ETAPA:
+                $specificText
+
+                OBJETOS MULTI-ETAPA REUTILIZABLES (sirven en ${stage.shortLabel} y otras etapas):
+                $multiStageText
+
+                ALERTAS AUTOMÁTICAS DE POSIBLE EXCESO:
+                $excessText
+            """.trimIndent()
+
+            val res = geminiClient.evaluateGrowthStageReadiness(stage, contextPrompt, apiKey)
+            _evaluatingStage.value = null
+            if (res.isSuccess) {
+                val verdict = res.getOrThrow()
+                _stageVerdicts.value = _stageVerdicts.value + (stage to verdict)
+            } else {
+                _stageEvalError.value = res.exceptionOrNull()?.message
+                    ?: "No se pudo evaluar la etapa ${stage.shortLabel} con Gemini."
+            }
+        }
+    }
 
     val auditSummary: StateFlow<ConsumablesAuditSummary> = combine(
         repository.products,

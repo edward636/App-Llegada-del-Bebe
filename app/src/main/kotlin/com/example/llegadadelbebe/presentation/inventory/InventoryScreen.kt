@@ -95,7 +95,9 @@ import com.example.llegadadelbebe.core.util.BarcodeScannerHelper
 import com.example.llegadadelbebe.core.util.ImageCaptureHelper
 import com.example.llegadadelbebe.core.util.rememberProductBitmap
 import com.example.llegadadelbebe.data.remote.CatalogImageFetcher.CatalogImageCandidate
+import com.example.llegadadelbebe.domain.model.BabyGrowthStage
 import com.example.llegadadelbebe.domain.model.BabyProduct
+import com.example.llegadadelbebe.domain.usecase.ProductStageResolver
 import kotlinx.coroutines.launch
 import com.example.llegadadelbebe.domain.model.ProductCategory
 import com.example.llegadadelbebe.domain.model.ProductSafetyLevel
@@ -126,6 +128,8 @@ fun InventoryScreen(
     val coroutineScope = rememberCoroutineScope()
     val products by viewModel.filteredProducts.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+    val selectedStage by viewModel.selectedStage.collectAsStateWithLifecycle()
+    val stageProductCounts by viewModel.stageProductCounts.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val activeUser by viewModel.activeUser.collectAsStateWithLifecycle()
@@ -529,6 +533,46 @@ fun InventoryScreen(
                 }
             }
 
+            // Filtro por Etapas de crecimiento (incluye automáticamente artículos multi-etapa ♾️)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = selectedStage == null,
+                    onClick = { viewModel.selectStage(null) },
+                    label = { Text("Todas etapas", fontSize = 11.sp, maxLines = 1) },
+                    shape = RoundedCornerShape(999.dp)
+                )
+                BabyGrowthStage.entries.forEach { stage ->
+                    val count = stageProductCounts[stage] ?: 0
+                    FilterChip(
+                        selected = selectedStage == stage,
+                        onClick = { viewModel.selectStage(if (selectedStage == stage) null else stage) },
+                        label = { Text("${stage.shortLabel} ($count)", fontSize = 11.sp, maxLines = 1) },
+                        shape = RoundedCornerShape(999.dp)
+                    )
+                }
+            }
+
+            selectedStage?.let { activeStage ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = maternal.infoBg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Etapa ${activeStage.title}: ${products.size} artículos (incluye objetos multi-etapa ♾️)",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = maternal.infoText,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
             if (products.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -824,6 +868,9 @@ fun InventoryScreen(
             onStylizeWithAi = { highResB64, cb ->
                 viewModel.stylizeProductPhotoWithAi(highResB64, cb)
             },
+            onEnrichOfficialBrand = { snapshot, cb ->
+                viewModel.enrichProductWithOfficialBrand(snapshot, geminiApiKey, cb)
+            },
             onMergeWithDuplicate = { existing, addedPacks, scanned ->
                 val batchToUpload = pendingCapturedAttachments
                 syncFeedbackMessage = "⏳ Subiendo fotos reales y sumando +$addedPacks paquete(s) a '${existing.name}'..."
@@ -973,6 +1020,9 @@ fun InventoryScreen(
             },
             onStylizeUrlWithAi = { imgUrl, cb ->
                 viewModel.stylizeProductPhotoFromUrlWithAi(context, imgUrl, cb)
+            },
+            onEnrichOfficialBrand = { snapshot, cb ->
+                viewModel.enrichProductWithOfficialBrand(snapshot, geminiApiKey, cb)
             },
             onUpdateProductWithMedia = { updated, selectedCatalogUrl, customCoverHighRes ->
                 val effectiveHighRes = customCoverHighRes.ifBlank { detailCoverHighResBase64 }
@@ -1244,17 +1294,30 @@ fun ProductMosaicTile(
                     )
                 }
 
-                // Insignia de Talla / Etapa en esquina inferior izquierda (RN, P, M, G)
-                if (product.stageSize.isNotBlank()) {
+                // Insignia de Talla / Etapa / Multi-etapa en esquina inferior izquierda
+                val isMultiStage = remember(product.id, product.category, product.stageSize, product.usefulUntilAge, product.name) {
+                    ProductStageResolver.isMultiStageDurable(product)
+                }
+                val stageBadgeText = when {
+                    product.stageSize.isNotBlank() && isMultiStage -> "${product.stageSize} • ♾️"
+                    product.stageSize.isNotBlank() -> product.stageSize
+                    isMultiStage -> "♾️ ${ProductStageResolver.stageRangeLabel(product)}"
+                    else -> ""
+                }
+                if (stageBadgeText.isNotBlank()) {
                     Surface(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(6.dp),
                         shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+                        color = if (isMultiStage && product.stageSize.isBlank()) {
+                            maternal.infoText.copy(alpha = 0.88f)
+                        } else {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+                        }
                     ) {
                         Text(
-                            text = product.stageSize,
+                            text = stageBadgeText,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             color = Color.White,
                             fontWeight = FontWeight.Bold,

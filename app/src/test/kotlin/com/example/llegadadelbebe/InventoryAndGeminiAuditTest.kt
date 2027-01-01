@@ -10,9 +10,12 @@ import com.example.llegadadelbebe.domain.model.BabyProduct
 import com.example.llegadadelbebe.domain.model.DiaperSizeTier
 import com.example.llegadadelbebe.domain.model.ProductCategory
 import com.example.llegadadelbebe.domain.model.ProductStatus
+import com.example.llegadadelbebe.domain.model.StageReadinessStatus
 import com.example.llegadadelbebe.domain.usecase.EvaluateConsumablesUseCase
 import com.example.llegadadelbebe.domain.usecase.EvaluateGrowthReadinessUseCase
 import com.example.llegadadelbebe.domain.usecase.OmniPregnancyContextUseCase
+import com.example.llegadadelbebe.domain.usecase.ProductStageResolver
+import org.json.JSONObject
 import com.example.llegadadelbebe.presentation.inventory.InventoryViewModel
 import com.example.llegadadelbebe.presentation.inventory.ScanPhotoAttachment
 import com.example.llegadadelbebe.presentation.inventory.ScanPhotoRole
@@ -486,5 +489,124 @@ class InventoryAndGeminiAuditTest {
             rawPhotoBase64 = "SAME_B64"
         )
         assertEquals(listOf("Portada"), buildProductGalleryPhotos(same).map { it.label })
+    }
+
+    @Test
+    fun testProductStageResolver_MultiStageDurablesAndSizedItems() {
+        val crib = BabyProduct(id = "d1", name = "Corral Cuna", category = ProductCategory.CRIB_SLEEP)
+        assertEquals(ProductStageResolver.ALL_STAGES, ProductStageResolver.resolveApplicableStages(crib))
+        assertTrue(ProductStageResolver.isMultiStageDurable(crib))
+        assertEquals("0–12M", ProductStageResolver.stageRangeLabel(crib))
+
+        val thermometer = BabyProduct(id = "d2", name = "Termómetro Digital", category = ProductCategory.HEALTH)
+        assertTrue(ProductStageResolver.isMultiStageDurable(thermometer))
+
+        val nailClipper = BabyProduct(id = "d3", name = "Cortauñas Genial", category = ProductCategory.HEALTH, usefulUntilAge = "0m+ en adelante")
+        assertEquals(ProductStageResolver.ALL_STAGES, ProductStageResolver.resolveApplicableStages(nailClipper))
+
+        val wipes = BabyProduct(id = "d4", name = "Toallitas 99% Agua", category = ProductCategory.WIPES_HYGIENE)
+        assertTrue(ProductStageResolver.isMultiStageDurable(wipes))
+
+        val gauze = BabyProduct(id = "d5", name = "Compresa de Gasa Estéril", category = ProductCategory.HEALTH)
+        assertEquals(setOf(BabyGrowthStage.ARRIVAL_MONTH_1), ProductStageResolver.resolveApplicableStages(gauze))
+
+        val diaperRn = BabyProduct(id = "d6", name = "Pañales RN", category = ProductCategory.DIAPERS, stageSize = "RN")
+        assertEquals(setOf(BabyGrowthStage.ARRIVAL_MONTH_1), ProductStageResolver.resolveApplicableStages(diaperRn))
+
+        val diaperP = BabyProduct(id = "d7", name = "Pañales P", category = ProductCategory.DIAPERS, stageSize = "P")
+        assertEquals(setOf(BabyGrowthStage.ARRIVAL_MONTH_1, BabyGrowthStage.MONTHS_1_TO_3), ProductStageResolver.resolveApplicableStages(diaperP))
+
+        val clothingMulti = BabyProduct(id = "d8", name = "Semanario", category = ProductCategory.CLOTHING, stageSize = "RN / 0-3M")
+        assertEquals(setOf(BabyGrowthStage.ARRIVAL_MONTH_1, BabyGrowthStage.MONTHS_1_TO_3), ProductStageResolver.resolveApplicableStages(clothingMulti))
+
+        val spoon = BabyProduct(id = "d9", name = "Cuchara de Silicona", category = ProductCategory.FEEDING)
+        assertEquals(setOf(BabyGrowthStage.MONTHS_6_TO_9, BabyGrowthStage.MONTHS_9_TO_12), ProductStageResolver.resolveApplicableStages(spoon))
+    }
+
+    @Test
+    fun testEvaluateGrowthReadiness_TracksCarriedOverDurablesAndExcess() {
+        val growthUseCase = EvaluateGrowthReadinessUseCase()
+        val products = listOf(
+            BabyProduct(id = "e1", name = "Corral Cuna", category = ProductCategory.CRIB_SLEEP),
+            BabyProduct(id = "e2", name = "Termómetro Digital", category = ProductCategory.HEALTH),
+            BabyProduct(
+                id = "e3",
+                name = "Pañales RN",
+                category = ProductCategory.DIAPERS,
+                stageSize = "RN",
+                packageCount = 6,
+                unitsPerPackage = 40,
+                quantityCurrent = 240
+            )
+        )
+        val stages = growthUseCase.execute(products)
+        val stage01 = stages.first { it.stage == BabyGrowthStage.ARRIVAL_MONTH_1 }
+        val stage36 = stages.first { it.stage == BabyGrowthStage.MONTHS_3_TO_6 }
+        val stage69 = stages.first { it.stage == BabyGrowthStage.MONTHS_6_TO_9 }
+
+        assertTrue("Corral Cuna" in stage36.carriedOverDurableNames)
+        assertTrue("Termómetro Digital" in stage69.carriedOverDurableNames)
+        assertTrue(stage01.excessWarnings.any { it.contains("Pañales RN") && it.contains("240") })
+    }
+
+    @Test
+    fun testCatalogImageFetcher_ExtractsJsonLdAndOgImageFromOfficialHtml() {
+        val html = """
+            <html>
+              <head>
+                <meta property="og:image" content="/assets/products/chicco-colonia.jpg" />
+                <meta property="twitter:image" content="https://example.com/barcode_123.png" />
+                <link rel="image_src" href="https://example.com/logo.svg" />
+                <script type="application/ld+json">
+                  {"@context":"https://schema.org","@type":"Product","name":"Chicco Colonia","image":["https://cdn.chicco.com/colonia-hd.png"]}
+                </script>
+              </head>
+            </html>
+        """.trimIndent()
+
+        val imgs = CatalogImageFetcher.extractProductImagesFromHtml(html, "https://www.chicco.com/es/colonia")
+        assertTrue("https://cdn.chicco.com/colonia-hd.png" in imgs)
+        assertTrue("https://www.chicco.com/assets/products/chicco-colonia.jpg" in imgs)
+        assertFalse(imgs.any { it.contains("barcode") || it.endsWith(".svg") })
+    }
+
+    @Test
+    fun testGeminiClient_ParseStageVerdictAndGroundingChunks() {
+        val verdictRaw = """
+            ```json
+            {
+              "veredicto": "MIXED",
+              "titular": "Buena base, pero faltan toallitas y sobran pañales RN",
+              "cubierto_bien": ["Corral Cuna", "Termómetro"],
+              "deficientes_faltantes": ["Toallitas húmedas"],
+              "cosas_de_mas": ["Pañales RN (240 uds)"],
+              "multi_etapa_aprovechados": ["Corral Cuna"],
+              "plan_accion": "Prioriza toallitas antes de comprar más RN."
+            }
+            ```
+        """.trimIndent()
+        val verdict = GeminiClient.parseStageGeminiVerdict(BabyGrowthStage.ARRIVAL_MONTH_1, verdictRaw)
+        assertEquals(StageReadinessStatus.MIXED, verdict.status)
+        assertEquals(listOf("Corral Cuna", "Termómetro"), verdict.coveredWell)
+        assertEquals(listOf("Toallitas húmedas"), verdict.missingOrDeficient)
+        assertEquals(listOf("Pañales RN (240 uds)"), verdict.excessOrRedundant)
+
+        val groundingRoot = JSONObject("""
+            {
+              "candidates": [{
+                "groundingMetadata": {
+                  "groundingChunks": [
+                    {"web": {"uri": "https://www.chicco.com/es/colonia", "title": "Chicco Oficial", "domain": "chicco.com"}},
+                    {"web": {"uri": "https://www.farmatodo.com.ve/producto/123", "title": "Farmatodo"}}
+                  ]
+                }
+              }]
+            }
+        """.trimIndent())
+        val urls = GeminiClient.extractGroundingUrls(groundingRoot)
+        assertEquals(2, urls.size)
+        assertEquals("chicco.com", urls[0].first)
+        assertEquals("https://www.chicco.com/es/colonia", urls[0].second)
+        assertEquals("Farmatodo", urls[1].first)
     }
 }
