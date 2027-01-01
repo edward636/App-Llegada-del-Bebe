@@ -1,6 +1,7 @@
 package com.example.llegadadelbebe
 
 import com.example.llegadadelbebe.core.security.SecureConfig
+import com.example.llegadadelbebe.core.util.CatalogStudioEnhancer
 import com.example.llegadadelbebe.data.remote.CatalogImageFetcher
 import com.example.llegadadelbebe.data.remote.GeminiClient
 import com.example.llegadadelbebe.data.remote.GeminiTaskProfile
@@ -376,5 +377,56 @@ class InventoryAndGeminiAuditTest {
         val encrypted = SecureConfig.encrypt(sampleKey)
         assertTrue(encrypted.isNotBlank())
         assertEquals(sampleKey, SecureConfig.decrypt(encrypted, ""))
+    }
+
+    @Test
+    fun testCatalogStudioEnhancer_ComputeAlphaBoundingBox() {
+        // Matriz 4x4 con píxeles opacos entre (1, 2) y (2, 3)
+        val alphas = intArrayOf(
+            0,   0,   0,   0,
+            0,   10,  0,   0,
+            0,   255, 120, 0,
+            0,   30,  200, 0
+        )
+        val bbox = CatalogStudioEnhancer.computeAlphaBoundingBox(alphas, width = 4, height = 4, threshold = 28)
+        assertNotNull(bbox)
+        assertEquals(1, bbox!![0])
+        assertEquals(2, bbox[1])
+        assertEquals(2, bbox[2])
+        assertEquals(3, bbox[3])
+
+        val empty = IntArray(16) { 0 }
+        assertNull(CatalogStudioEnhancer.computeAlphaBoundingBox(empty, width = 4, height = 4))
+    }
+
+    @Test
+    fun testBabyProduct_HasAnyPhotoSupportsDriveUrlsAndGallery() {
+        val noPhoto = BabyProduct(id = "p0", name = "Sin foto", category = ProductCategory.DIAPERS)
+        assertFalse(noPhoto.hasAnyPhoto)
+
+        val driveCover = BabyProduct(
+            id = "p1",
+            name = "Con Drive URL",
+            category = ProductCategory.DIAPERS,
+            photoUrl = "https://lh3.googleusercontent.com/d/FILE_ID_123=w1080"
+        )
+        assertTrue(driveCover.hasAnyPhoto)
+
+        val galleryOnly = BabyProduct(
+            id = "p2",
+            name = "Con Galería",
+            category = ProductCategory.WIPES_HYGIENE,
+            galleryPhotoUrls = listOf("https://lh3.googleusercontent.com/d/ORIG_456=w1080")
+        )
+        assertTrue(galleryOnly.hasAnyPhoto)
+    }
+
+    @Test
+    fun testCatalogImageFetcher_AcceptsFarmatodoAndLocatelUrls() {
+        assertTrue(CatalogImageFetcher.isValidImageUrl("https://lh3.googleusercontent.com/d/abc123=w1080"))
+        assertTrue(CatalogImageFetcher.isValidImageUrl("https://locatelvenezuela.vteximg.com.br/arquivos/ids/123456/pampers.jpg"))
+        assertTrue(CatalogImageFetcher.isValidImageUrl("https://tse2.mm.bing.net/th?id=OIP.xyz123&pid=Api"))
+        assertFalse(CatalogImageFetcher.isValidImageUrl("https://example.com/barcode_759001.jpg"))
+        assertFalse(CatalogImageFetcher.isValidImageUrl("https://example.com/qrcode/item.png"))
     }
 }

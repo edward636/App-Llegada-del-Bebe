@@ -53,32 +53,39 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.llegadadelbebe.core.util.rememberProductBitmap
 import java.util.Locale
 
 /**
  * Visor modal a pantalla completa con zoom por pellizco (pinch-to-zoom 1×–5×),
- * doble toque (alterna 1× ↔ 2.5×), paneo acotado y selector entre foto de catálogo / cámara.
+ * doble toque (alterna 1× ↔ 2.5×), paneo acotado y selector entre foto HD de Drive/catálogo y cámara.
  */
 @Composable
 fun FullscreenZoomableImageDialog(
     title: String,
     primaryPhotoBase64: String,
     secondaryPhotoBase64: String = "",
+    primaryPhotoUrl: String = "",
+    secondaryPhotoUrl: String = "",
     primaryLabel: String = "Catálogo",
     secondaryLabel: String = "Foto Real",
     onDismiss: () -> Unit
 ) {
-    val hasSecondary = secondaryPhotoBase64.isNotBlank() && secondaryPhotoBase64 != primaryPhotoBase64
-    var showSecondary by remember(primaryPhotoBase64, secondaryPhotoBase64) { mutableStateOf(false) }
+    val hasSecondary = (secondaryPhotoUrl.isNotBlank() && secondaryPhotoUrl != primaryPhotoUrl) ||
+        (secondaryPhotoBase64.isNotBlank() && secondaryPhotoBase64 != primaryPhotoBase64)
+    var showSecondary by remember(primaryPhotoUrl, secondaryPhotoUrl, primaryPhotoBase64, secondaryPhotoBase64) {
+        mutableStateOf(false)
+    }
 
+    val activeUrl = if (showSecondary && hasSecondary) secondaryPhotoUrl else primaryPhotoUrl
     val activeBase64 = if (showSecondary && hasSecondary) secondaryPhotoBase64 else primaryPhotoBase64
-    val bitmap = remember(activeBase64) { decodeBase64ToBitmap(activeBase64) }
+    val bitmap = rememberProductBitmap(imageUrl = activeUrl, fallbackBase64 = activeBase64)
 
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
 
-    LaunchedEffect(activeBase64) {
+    LaunchedEffect(activeUrl, activeBase64) {
         scale = 1f
         offset = Offset.Zero
     }

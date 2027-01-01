@@ -1,18 +1,28 @@
 package com.example.llegadadelbebe.presentation.inventory
 
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.llegadadelbebe.core.util.BarcodeHelper
+import com.example.llegadadelbebe.core.util.CatalogStudioEnhancer
+import com.example.llegadadelbebe.core.util.ProductPhotoCache
+import com.example.llegadadelbebe.core.util.StudioEnhancedPhoto
 import com.example.llegadadelbebe.data.remote.CatalogImageFetcher
+import com.example.llegadadelbebe.data.remote.CatalogImageFetcher.CatalogImageCandidate
 import com.example.llegadadelbebe.data.remote.FarmatodoApiClient
 import com.example.llegadadelbebe.data.remote.GeminiClient
 import com.example.llegadadelbebe.data.remote.GeminiImagePart
+import com.example.llegadadelbebe.data.remote.GoogleSheetsService
 import com.example.llegadadelbebe.data.repository.BabyInventoryRepository
 import com.example.llegadadelbebe.data.repository.CloudSyncStatus
 import com.example.llegadadelbebe.domain.model.BabyProduct
 import com.example.llegadadelbebe.domain.model.ProductCategory
 import com.example.llegadadelbebe.domain.model.ProductStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
@@ -49,10 +60,21 @@ data class ScanPhotoAttachment(
     val isPreferredCover: Boolean = false
 )
 
+/**
+ * Resultado completo del escaneo multi-foto: ficha extraída + carrusel multi-tienda + lote original para Drive.
+ */
+data class MultiPhotoScanOutcome(
+    val product: BabyProduct,
+    val catalogCandidates: List<CatalogImageCandidate>,
+    val needsBetterCover: Boolean,
+    val capturedAttachments: List<ScanPhotoAttachment>
+)
+
 class InventoryViewModel(
     private val repository: BabyInventoryRepository,
     private val geminiClient: GeminiClient = GeminiClient(),
-    private val farmatodoApiClient: FarmatodoApiClient = FarmatodoApiClient()
+    private val farmatodoApiClient: FarmatodoApiClient = FarmatodoApiClient(),
+    private val sheetsService: GoogleSheetsService = GoogleSheetsService()
 ) : ViewModel() {
 
     private val _selectedCategory = MutableStateFlow<ProductCategory?>(null)
@@ -212,21 +234,18 @@ class InventoryViewModel(
     }
 
     /**
-     * Analiza de 1 a 5 fotografías en conjunto con Gemini multimodal y prioriza como portada:
-     * 1) Foto oficial de Farmatodo Venezuela
-     * 2) Foto oficial de OpenBeautyFacts / OpenFoodFacts
-     * 3) Búsqueda de catálogo filtrada (sin imágenes de códigos de barras)
-     * 4) Foto del artículo completo elegida por usuario o Gemini (nunca código de barras si hay otra).
+     * Analiza de 1 a 5 fotografías en conjunto con Gemini multimodal y consulta en paralelo
+     * un carrusel de portadas limpias en Farmatodo VE, Locatel VE, Farmatodo CO, OpenBeautyFacts y Web.
      */
-    fun analyzeMultiplePhotos(
+    fun analyzeMultiplePhotosWithCarousel(
         attachments: List<ScanPhotoAttachment>,
         apiKey: String,
         onError: (String) -> Unit = {},
-        onComplete: (BabyProduct?, Boolean) -> Unit
+        onComplete: (MultiPhotoScanOutcome?) -> Unit
     ) {
         if (attachments.isEmpty()) {
             onError("Agrega al menos una fotografía para analizar.")
-            onComplete(null, false)
+            onComplete(null)
             return
         }
 
@@ -237,14 +256,10 @@ class InventoryViewModel(
                 .orEmpty()
 
             val imageParts = attachments.map {
-                GeminiImagePart(
-                    base64 = it.highResBase64,
-                    roleLabel = it.role.label
-                )
+                GeminiImagePart(base64 = it.highResBase64, roleLabel = it.role.label)
             }
             val initialFallbackThumb = selectBestUserCover(attachments, -1)?.thumbBase64.orEmpty()
 
-            // Ejecutar en paralelo Gemini multi-foto + búsqueda por código de barras (Farmatodo + OpenBeautyFacts)
             val geminiDeferred = async {
                 geminiClient.extractProductFromImages(
                     images = imageParts,
@@ -253,11 +268,6 @@ class InventoryViewModel(
                     detectedBarcode = cleanBarcode
                 )
             }
-            val farmatodoDeferred = async {
-                if (cleanBarcode.length >= 8) {
-                    runCatching { farmatodoApiClient.searchProducts(cleanBarcode, bcvRate = 1.0, limit = 1).firstOrNull() }.getOrNull()
-                } else null
-            }
             val obfDeferred = async {
                 if (cleanBarcode.length >= 8) {
                     runCatching { CatalogImageFetcher.fetchOpenBeautyFactsByBarcode(cleanBarcode) }.getOrNull()
@@ -265,7 +275,6 @@ class InventoryViewModel(
             }
 
             val result = geminiDeferred.await()
-            var farmatodoHit = farmatodoDeferred.await()
             val obfHit = obfDeferred.await()
 
             if (result.isSuccess) {
@@ -277,90 +286,219 @@ class InventoryViewModel(
                     barcode = finalBarcode,
                     countryVariant = resolvedVariant,
                     ingredients = extracted.ingredients.ifBlank { obfHit?.ingredients.orEmpty() },
-                    brand = extracted.brand.ifBlank { farmatodoHit?.brand.orEmpty().ifBlank { obfHit?.brand.orEmpty() } }
+                    brand = extracted.brand.ifBlank { obfHit?.brand.orEmpty() }
                 )
 
-                // Si no hubo hit por barcode en Farmatodo, intentar por nombre + marca para obtener portada oficial limpia
-                if (farmatodoHit == null && (extracted.name.isNotBlank() || extracted.brand.isNotBlank())) {
-                    farmatodoHit = runCatching {
-                        farmatodoApiClient.lookupBenchmark(
-                            barcode = finalBarcode,
-                            productName = extracted.name,
-                            brand = extracted.brand,
-                            bcvRate = 1.0
-                        )
-                    }.getOrNull()
-                }
-
-                // Orden estricto de portada: Farmatodo -> OpenBeautyFacts -> Bing filtrado
-                val catalogThumb = farmatodoHit?.mediaImageUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                    CatalogImageFetcher.downloadAndProcessThumbnail(url, maxDimension = 300)
-                } ?: obfHit?.imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                    CatalogImageFetcher.downloadAndProcessThumbnail(url, maxDimension = 300)
-                } ?: CatalogImageFetcher.fetchCleanCatalogThumbnail(
+                // Carrusel multi-tienda en paralelo (Farmatodo VE, Locatel VE, Farmatodo CO, OBF, Bing Async)
+                val candidates = CatalogImageFetcher.searchCatalogCandidates(
                     name = extracted.name,
                     brand = extracted.brand,
                     model = extracted.model,
-                    category = extracted.category.displayName,
-                    searchHint = multiResult.catalogSearchQuery
+                    barcode = finalBarcode,
+                    searchHint = multiResult.catalogSearchQuery,
+                    maxTotal = 8
                 )
 
                 val bestUserCover = selectBestUserCover(attachments, multiResult.bestCoverPhotoIndex)?.thumbBase64.orEmpty()
+                val topCandidate = candidates.firstOrNull()
                 extracted = extracted.copy(
-                    photoBase64 = catalogThumb ?: bestUserCover,
+                    photoBase64 = topCandidate?.thumbBase64 ?: bestUserCover,
+                    photoUrl = topCandidate?.imageUrl.orEmpty(),
                     rawPhotoBase64 = bestUserCover
                 )
 
-                val needsBetterCover = catalogThumb == null &&
+                val needsBetterCover = candidates.isEmpty() &&
                     (multiResult.onlyBarcodeOrLabel || attachments.all { it.role == ScanPhotoRole.BARCODE })
 
                 _isAnalyzingPhoto.value = false
-                onComplete(extracted, needsBetterCover)
+                onComplete(
+                    MultiPhotoScanOutcome(
+                        product = extracted,
+                        catalogCandidates = candidates,
+                        needsBetterCover = needsBetterCover,
+                        capturedAttachments = attachments
+                    )
+                )
             } else {
                 val errMsg = result.exceptionOrNull()?.message
                     ?: "No se pudo conectar con Gemini para analizar las fotos."
-                // Fallback híbrido: si Gemini falló pero tenemos código de barras encontrado en Farmatodo/OpenBeautyFacts, prellenar ficha
-                if (farmatodoHit != null || obfHit != null) {
-                    val fallbackName = farmatodoHit?.name?.ifBlank { obfHit?.name.orEmpty() } ?: obfHit?.name.orEmpty()
-                    val fallbackBrand = farmatodoHit?.brand?.ifBlank { obfHit?.brand.orEmpty() } ?: obfHit?.brand.orEmpty()
-                    val fallbackImgUrl = farmatodoHit?.mediaImageUrl?.ifBlank { obfHit?.imageUrl.orEmpty() } ?: obfHit?.imageUrl.orEmpty()
-                    val fallbackThumb = if (fallbackImgUrl.isNotBlank()) {
-                        CatalogImageFetcher.downloadAndProcessThumbnail(fallbackImgUrl, maxDimension = 300)
-                    } else null
-                    val sourceLabel = listOfNotNull(
-                        farmatodoHit?.let { "Farmatodo" },
-                        obfHit?.source
-                    ).joinToString(" + ")
+                val fallbackCandidates = if (cleanBarcode.length >= 8) {
+                    CatalogImageFetcher.searchCatalogCandidates(
+                        name = obfHit?.name.orEmpty(),
+                        brand = obfHit?.brand.orEmpty(),
+                        barcode = cleanBarcode,
+                        maxTotal = 6
+                    )
+                } else emptyList()
+
+                if (fallbackCandidates.isNotEmpty() || obfHit != null) {
+                    val topCand = fallbackCandidates.firstOrNull()
                     val fallbackProduct = BabyProduct(
                         id = UUID.randomUUID().toString(),
-                        name = fallbackName.ifBlank { "Producto escaneado" },
-                        brand = fallbackBrand,
+                        name = topCand?.title?.ifBlank { obfHit?.name.orEmpty() } ?: obfHit?.name.orEmpty().ifBlank { "Producto escaneado" },
+                        brand = obfHit?.brand.orEmpty(),
                         model = obfHit?.quantityLabel.orEmpty(),
                         category = ProductCategory.WIPES_HYGIENE,
-                        stageSize = "",
-                        packageCount = 1,
-                        unitsPerPackage = 1,
-                        quantityCurrent = 1,
-                        quantityTarget = 1,
-                        status = ProductStatus.PURCHASED,
                         ingredients = obfHit?.ingredients.orEmpty(),
-                        photoBase64 = fallbackThumb ?: initialFallbackThumb,
+                        photoBase64 = topCand?.thumbBase64 ?: initialFallbackThumb,
+                        photoUrl = topCand?.imageUrl.orEmpty(),
                         rawPhotoBase64 = initialFallbackThumb,
                         barcode = cleanBarcode,
                         countryVariant = BarcodeHelper.resolveCountryVariant(cleanBarcode, ""),
                         registeredBy = _activeUser.value,
-                        geminiOpinion = "Prellenado automáticamente desde $sourceLabel porque Gemini no estuvo disponible."
+                        geminiOpinion = "Prellenado desde catálogo público porque Gemini no respondió."
                     )
                     _isAnalyzingPhoto.value = false
-                    onError("Gemini no respondió ($errMsg). Se prellenó con $sourceLabel.")
-                    onComplete(fallbackProduct, fallbackThumb == null && attachments.all { it.role == ScanPhotoRole.BARCODE })
+                    onError("Gemini no respondió ($errMsg). Se prellenó desde catálogo.")
+                    onComplete(
+                        MultiPhotoScanOutcome(
+                            product = fallbackProduct,
+                            catalogCandidates = fallbackCandidates,
+                            needsBetterCover = fallbackCandidates.isEmpty() && attachments.all { it.role == ScanPhotoRole.BARCODE },
+                            capturedAttachments = attachments
+                        )
+                    )
                 } else {
                     _isAnalyzingPhoto.value = false
                     onError(errMsg)
-                    onComplete(null, false)
+                    onComplete(null)
                 }
             }
         }
+    }
+
+    /**
+     * Sube la portada HD y todas las fotos originales del lote a Google Drive compartido
+     * ('Fotos_Inventario_Ethan') y luego guarda el producto con URLs ligeras en Google Sheets.
+     */
+    fun saveProductWithDrivePhotos(
+        context: Context,
+        product: BabyProduct,
+        selectedCatalogUrl: String,
+        coverHighResBase64: String,
+        capturedAttachments: List<ScanPhotoAttachment>,
+        googleSheetUrl: String,
+        onStatus: (String) -> Unit = {},
+        onSyncComplete: ((Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            onStatus("☁️ Subiendo fotos HD a Google Drive...")
+            var finalCoverUrl = product.photoUrl
+            var finalRawUrl = product.rawPhotoUrl
+            val finalGalleryUrls = product.galleryPhotoUrls.toMutableList()
+
+            val targetSheetUrl = googleSheetUrl.trim()
+            if (targetSheetUrl.isNotBlank()) {
+                // 1. Subir portada a 01_Portadas_Catalogo (foto estilizada IA / cámara HD / o descarga HD del carrusel)
+                val coverB64ToUpload = withContext(Dispatchers.IO) {
+                    when {
+                        coverHighResBase64.isNotBlank() -> coverHighResBase64
+                        selectedCatalogUrl.startsWith("http") && !selectedCatalogUrl.contains("lh3.googleusercontent.com/d/") -> {
+                            CatalogImageFetcher.downloadHighResBase64(selectedCatalogUrl, maxDimension = 1080).orEmpty()
+                        }
+                        else -> ""
+                    }
+                }
+
+                if (coverB64ToUpload.isNotBlank()) {
+                    val uploadRes = sheetsService.uploadPhotoToDrive(
+                        webAppUrl = targetSheetUrl,
+                        base64Data = coverB64ToUpload,
+                        fileName = "cover_${product.id}_${System.currentTimeMillis()}.jpg",
+                        folderType = "cover"
+                    )
+                    if (uploadRes.isSuccess) {
+                        finalCoverUrl = uploadRes.getOrThrow().imageUrl
+                        withContext(Dispatchers.IO) {
+                            ProductPhotoCache.preCacheBase64(context, finalCoverUrl, coverB64ToUpload)
+                        }
+                    } else if (selectedCatalogUrl.startsWith("http")) {
+                        finalCoverUrl = selectedCatalogUrl
+                    }
+                } else if (selectedCatalogUrl.startsWith("http")) {
+                    finalCoverUrl = selectedCatalogUrl
+                }
+
+                // 2. Subir todas las fotos originales tomadas a 02_Fotos_Tomadas_Originales en paralelo
+                if (capturedAttachments.isNotEmpty()) {
+                    val uploadedOriginals = capturedAttachments.mapIndexed { idx, att ->
+                        async(Dispatchers.IO) {
+                            val res = sheetsService.uploadPhotoToDrive(
+                                webAppUrl = targetSheetUrl,
+                                base64Data = att.highResBase64,
+                                fileName = "orig_${product.id}_${idx + 1}_${att.role.name.lowercase()}.jpg",
+                                folderType = "original"
+                            )
+                            val driveUrl = res.getOrNull()?.imageUrl.orEmpty()
+                            if (driveUrl.isNotBlank()) {
+                                ProductPhotoCache.preCacheBase64(context, driveUrl, att.highResBase64)
+                            }
+                            att to driveUrl
+                        }
+                    }.awaitAll()
+
+                    val validUrls = uploadedOriginals.mapNotNull { it.second.takeIf { u -> u.isNotBlank() } }
+                    if (validUrls.isNotEmpty()) {
+                        validUrls.forEach { if (it !in finalGalleryUrls) finalGalleryUrls.add(it) }
+                        val bestAtt = selectBestUserCover(capturedAttachments, -1)
+                        val matchingBestUrl = uploadedOriginals.firstOrNull { it.first.id == bestAtt?.id }?.second
+                        if (!matchingBestUrl.isNullOrBlank()) {
+                            finalRawUrl = matchingBestUrl
+                        } else if (finalRawUrl.isBlank()) {
+                            finalRawUrl = validUrls.first()
+                        }
+                    }
+                }
+            }
+
+            val updatedProduct = product.copy(
+                photoUrl = finalCoverUrl,
+                rawPhotoUrl = finalRawUrl,
+                galleryPhotoUrls = finalGalleryUrls.distinct(),
+                registeredBy = product.registeredBy.ifBlank { _activeUser.value },
+                updatedAt = System.currentTimeMillis()
+            )
+            repository.saveProduct(updatedProduct, targetSheetUrl, onSyncComplete)
+        }
+    }
+
+    /**
+     * Estiliza la fotografía real del producto como imagen de catálogo borrando el fondo
+     * mediante Google ML Kit Subject Segmentation (100% en el dispositivo, gratis y offline).
+     */
+    fun stylizeProductPhotoWithAi(
+        highResBase64: String,
+        onResult: (Result<StudioEnhancedPhoto>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val bitmap = withContext(Dispatchers.Default) {
+                runCatching {
+                    val bytes = Base64.decode(highResBase64, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }.getOrNull()
+            }
+            if (bitmap == null) {
+                onResult(Result.failure(IllegalArgumentException("No se pudo leer la foto para estilizar.")))
+                return@launch
+            }
+            val result = CatalogStudioEnhancer.stylizeAsCatalogPhoto(bitmap)
+            bitmap.recycle()
+            onResult(result)
+        }
+    }
+
+    fun analyzeMultiplePhotos(
+        attachments: List<ScanPhotoAttachment>,
+        apiKey: String,
+        onError: (String) -> Unit = {},
+        onComplete: (BabyProduct?, Boolean) -> Unit
+    ) {
+        analyzeMultiplePhotosWithCarousel(
+            attachments = attachments,
+            apiKey = apiKey,
+            onError = onError,
+            onComplete = { outcome -> onComplete(outcome?.product, outcome?.needsBetterCover ?: false) }
+        )
     }
 
     /**

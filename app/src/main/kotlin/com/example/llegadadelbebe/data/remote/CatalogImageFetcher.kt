@@ -4,7 +4,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
@@ -35,6 +39,193 @@ object CatalogImageFetcher {
         val imageUrl: String = "",
         val source: String = "OpenBeautyFacts"
     )
+
+    data class CatalogImageCandidate(
+        val source: String,
+        val title: String = "",
+        val imageUrl: String,
+        val thumbBase64: String
+    )
+
+    private val farmatodoClient = FarmatodoApiClient()
+
+    /**
+     * Busca candidatos de portada limpia EN PARALELO en múltiples tiendas y catálogos:
+     * Farmatodo Venezuela -> Locatel Venezuela -> Farmatodo Colombia -> OpenBeautyFacts -> Bing Async.
+     */
+    suspend fun searchCatalogCandidates(
+        name: String,
+        brand: String = "",
+        model: String = "",
+        barcode: String = "",
+        searchHint: String = "",
+        maxTotal: Int = 8
+    ): List<CatalogImageCandidate> = coroutineScope {
+        val textQuery = listOf(brand.trim(), name.trim())
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .joinToString(" ")
+            .trim()
+        val webQuery = buildCleanQuery(name, brand, model, searchHint)
+        val cleanBarcode = barcode.filter { it.isDigit() }
+
+        val ftVeDeferred = async(Dispatchers.IO) {
+            val collected = mutableListOf<Triple<String, String, String>>()
+            if (cleanBarcode.length >= 8) {
+                runCatching { farmatodoClient.searchProductsInIndex(FarmatodoApiClient.INDEX_VENEZUELA, cleanBarcode, 1.0, 2) }
+                    .getOrDefault(emptyList())
+                    .forEach { if (it.mediaImageUrl.isNotBlank()) collected.add(Triple("Farmatodo", it.name, it.mediaImageUrl)) }
+            }
+            if (textQuery.isNotBlank()) {
+                runCatching { farmatodoClient.searchProductsInIndex(FarmatodoApiClient.INDEX_VENEZUELA, textQuery, 1.0, 3) }
+                    .getOrDefault(emptyList())
+                    .forEach { if (it.mediaImageUrl.isNotBlank()) collected.add(Triple("Farmatodo", it.name, it.mediaImageUrl)) }
+            }
+            collected
+        }
+
+        val locatelDeferred = async(Dispatchers.IO) {
+            if (textQuery.isNotBlank()) {
+                searchLocatelProducts(textQuery, limit = 3).map { Triple("Locatel", it.first, it.second) }
+            } else emptyList()
+        }
+
+        val ftCoDeferred = async(Dispatchers.IO) {
+            if (textQuery.isNotBlank()) {
+                runCatching { farmatodoClient.searchProductsInIndex(FarmatodoApiClient.INDEX_COLOMBIA, textQuery, 1.0, 2) }
+                    .getOrDefault(emptyList())
+                    .filter { it.mediaImageUrl.isNotBlank() }
+                    .map { Triple("Farmatodo CO", it.name, it.mediaImageUrl) }
+            } else emptyList()
+        }
+
+        val obfDeferred = async(Dispatchers.IO) {
+            val list = mutableListOf<Triple<String, String, String>>()
+            if (cleanBarcode.length >= 8) {
+                fetchOpenBeautyFactsByBarcode(cleanBarcode)?.let {
+                    if (it.imageUrl.isNotBlank()) list.add(Triple(it.source, it.name, it.imageUrl))
+                }
+            }
+            list
+        }
+
+        val bingDeferred = async(Dispatchers.IO) {
+            if (webQuery.isNotBlank()) {
+                searchCatalogImageUrls(webQuery, maxResults = 4).map { Triple("Web", name.ifBlank { brand }, it) }
+            } else emptyList()
+        }
+
+        val rawCandidates = (ftVeDeferred.await() + locatelDeferred.await() + ftCoDeferred.await() + obfDeferred.await() + bingDeferred.await())
+            .filter { it.third.startsWith("http") && isValidImageUrl(it.third) }
+            .distinctBy { it.third }
+            .take(maxTotal + 2)
+
+        rawCandidates.map { (source, title, url) ->
+            async(Dispatchers.IO) {
+                val thumb = downloadAndProcessThumbnail(url, maxDimension = 320)
+                if (thumb != null) CatalogImageCandidate(source = source, title = title, imageUrl = url, thumbBase64 = thumb)
+                else null
+            }
+        }.awaitAll().filterNotNull().take(maxTotal)
+    }
+
+    /**
+     * Consulta Locatel Venezuela (API pública VTEX) devolviendo pares (nombre, urlImagenHD).
+     */
+    suspend fun searchLocatelProducts(query: String, limit: Int = 3): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return@withContext emptyList()
+        var conn: HttpURLConnection? = null
+        try {
+            val encoded = URLEncoder.encode(trimmed, "UTF-8")
+            val toIndex = (limit - 1).coerceAtLeast(0)
+            val url = "https://www.locatel.com.ve/api/catalog_system/pub/products/search?ft=$encoded&_from=0&_to=$toIndex"
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4500
+                readTimeout = 4500
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode in 200..299) {
+                val jsonStr = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
+                val arr = JSONArray(jsonStr)
+                val out = mutableListOf<Pair<String, String>>()
+                for (i in 0 until arr.length()) {
+                    val prod = arr.optJSONObject(i) ?: continue
+                    val pName = prod.optString("productName", "").trim()
+                    val imgUrl = prod.optJSONArray("items")
+                        ?.optJSONObject(0)
+                        ?.optJSONArray("images")
+                        ?.optJSONObject(0)
+                        ?.optString("imageUrl", "")
+                        ?.trim()
+                        .orEmpty()
+                    if (imgUrl.startsWith("http")) {
+                        out.add(pName to imgUrl)
+                    }
+                }
+                out
+            } else emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Descarga una imagen de catálogo en alta resolución (hasta 1080px JPEG 85%) para guardarla en Google Drive.
+     */
+    suspend fun downloadHighResBase64(imageUrl: String, maxDimension: Int = 1080): String? = withContext(Dispatchers.IO) {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6000
+                readTimeout = 8000
+                setRequestProperty("User-Agent", USER_AGENT)
+                instanceFollowRedirects = true
+            }
+            if (conn.responseCode !in 200..299) return@withContext null
+
+            val bytes = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            var read: Int
+            conn.inputStream.use { input ->
+                while (input.read(buf).also { read = it } != -1) {
+                    bytes.write(buf, 0, read)
+                    total += read
+                    if (total > 5 * 1024 * 1024) break
+                }
+            }
+            val rawBytes = bytes.toByteArray()
+            if (rawBytes.isEmpty()) return@withContext null
+
+            val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return@withContext null
+            val scaled = if (bitmap.width > maxDimension || bitmap.height > maxDimension) {
+                val ratio = bitmap.width.toFloat() / bitmap.height.toFloat()
+                val (nw, nh) = if (ratio > 1f) {
+                    maxDimension to (maxDimension / ratio).toInt().coerceAtLeast(1)
+                } else {
+                    (maxDimension * ratio).toInt().coerceAtLeast(1) to maxDimension
+                }
+                Bitmap.createScaledBitmap(bitmap, nw, nh, true)
+            } else bitmap
+
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            val result = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            if (scaled !== bitmap) scaled.recycle()
+            bitmap.recycle()
+            result
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
 
     /**
      * Busca en la web una imagen de catálogo limpia para el producto y devuelve su miniatura en Base64.
@@ -180,36 +371,45 @@ object CatalogImageFetcher {
     }
 
     /**
-     * Busca URLs directas de imágenes de catálogo en Bing Images.
+     * Busca URLs directas de imágenes de catálogo en Bing Async Images (endpoint verificado en vivo).
      */
-    fun searchCatalogImageUrls(query: String, maxResults: Int = 3): List<String> {
+    fun searchCatalogImageUrls(query: String, maxResults: Int = 4): List<String> {
         val results = mutableListOf<String>()
         if (query.isBlank()) return results
 
         try {
             val encoded = URLEncoder.encode(query, "UTF-8")
-            val searchUrl = "https://www.bing.com/images/search?q=$encoded&form=HDRSC2&first=1"
+            val searchUrl = "https://www.bing.com/images/async?q=$encoded&first=1&count=12&mmasync=1"
             val conn = (URL(searchUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 3500
-                readTimeout = 3500
+                connectTimeout = 4000
+                readTimeout = 4500
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8")
-                setRequestProperty("Accept-Language", "es-ES,es;q.9,en;q.8")
+                setRequestProperty("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
             }
 
             if (conn.responseCode in 200..299) {
                 val html = BufferedReader(InputStreamReader(conn.inputStream, "UTF-8")).use { it.readText() }
                 conn.disconnect()
 
-                val pattern = Pattern.compile("murl&quot;:&quot;(https?://[^&]+)&quot;")
-                val matcher = pattern.matcher(html)
+                val murlPattern = Pattern.compile("murl&quot;:&quot;(https?://[^&]+)&quot;")
+                val matcher = murlPattern.matcher(html)
                 while (matcher.find() && results.size < maxResults) {
                     val rawUrl = matcher.group(1) ?: continue
                     val cleanUrl = rawUrl.replace("&amp;", "&")
-                    // Filtrar dominios problemáticos o extensiones no imagen
                     if (isValidImageUrl(cleanUrl) && !results.contains(cleanUrl)) {
                         results.add(cleanUrl)
+                    }
+                }
+
+                // Respaldo con miniaturas TSE de Bing si murl no devolvió resultados suficientes
+                if (results.size < maxResults) {
+                    val tsePattern = Pattern.compile("https://tse\\d\\.mm\\.bing\\.net/th/id/OIP\\.[^\"&\\s<>]+")
+                    val tseMatcher = tsePattern.matcher(html)
+                    while (tseMatcher.find() && results.size < maxResults) {
+                        val tseUrl = tseMatcher.group(0)?.replace("&amp;", "&") ?: continue
+                        if (!results.contains(tseUrl)) results.add(tseUrl)
                     }
                 }
             } else {
@@ -349,7 +549,16 @@ object CatalogImageFetcher {
     internal fun isValidImageUrl(url: String): Boolean {
         val lower = url.lowercase()
         val blockedTokens = listOf("barcode", "codebar", "ean13", "ean-13", "upc-", "qrcode", "qr-code")
-        val hasImageFormat = lower.contains(".jpg") || lower.contains(".jpeg") || lower.contains(".png") || lower.contains(".webp") || lower.contains("image")
+        val hasImageFormat = lower.contains(".jpg") ||
+            lower.contains(".jpeg") ||
+            lower.contains(".png") ||
+            lower.contains(".webp") ||
+            lower.contains("image") ||
+            lower.contains("googleusercontent.com") ||
+            lower.contains("vteximg.com.br") ||
+            lower.contains("mm.bing.net/th") ||
+            lower.contains("openbeautyfacts.org") ||
+            lower.contains("openfoodfacts.org")
         return (lower.startsWith("http://") || lower.startsWith("https://")) &&
             hasImageFormat &&
             blockedTokens.none { lower.contains(it) }

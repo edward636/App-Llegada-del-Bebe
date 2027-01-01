@@ -63,8 +63,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.llegadadelbebe.core.util.BarcodeHelper
+import com.example.llegadadelbebe.core.util.StudioEnhancedPhoto
+import com.example.llegadadelbebe.core.util.rememberProductBitmap
 import com.example.llegadadelbebe.data.remote.CatalogImageFetcher
-import com.example.llegadadelbebe.data.remote.FarmatodoApiClient
+import com.example.llegadadelbebe.data.remote.CatalogImageFetcher.CatalogImageCandidate
 import com.example.llegadadelbebe.domain.model.BabyProduct
 import com.example.llegadadelbebe.domain.model.ProductCategory
 import com.example.llegadadelbebe.domain.model.ProductSafetyLevel
@@ -78,17 +80,20 @@ fun ConfirmGeminiProductDialog(
     initialProduct: BabyProduct,
     duplicateProduct: BabyProduct? = null,
     suggestCoverImprovement: Boolean = false,
+    initialCatalogCandidates: List<CatalogImageCandidate> = emptyList(),
+    originalCoverHighResBase64: String = "",
+    onStylizeWithAi: ((String, (Result<StudioEnhancedPhoto>) -> Unit) -> Unit)? = null,
     onMergeWithDuplicate: ((BabyProduct, Int, BabyProduct) -> Unit)? = null,
     onDismiss: () -> Unit,
     onScanBackPhoto: ((BabyProduct) -> Unit)? = null,
     onScanBarcode: (() -> Unit)? = null,
     onPickCoverFromCamera: ((BabyProduct) -> Unit)? = null,
     onPickCoverFromGallery: ((BabyProduct) -> Unit)? = null,
+    onConfirmWithMedia: ((BabyProduct, String, String) -> Unit)? = null,
     onConfirm: (BabyProduct) -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
     val maternal = LocalMaternalColors.current
-    val farmatodoClient = remember { FarmatodoApiClient() }
 
     var name by remember(initialProduct.id) { mutableStateOf(initialProduct.name) }
     var brand by remember(initialProduct.id) { mutableStateOf(initialProduct.brand) }
@@ -119,8 +124,14 @@ fun ConfirmGeminiProductDialog(
         mutableStateOf(initialProduct.referencePriceUsd?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "")
     }
 
-    // Manejo de imagen limpia de catálogo vs foto de cámara
+    // Manejo de imagen limpia de catálogo vs foto de cámara vs estilizado IA sin fondo
     var currentPhotoBase64 by remember(initialProduct.id, initialProduct.photoBase64) { mutableStateOf(initialProduct.photoBase64) }
+    var currentPhotoUrl by remember(initialProduct.id, initialProduct.photoUrl) { mutableStateOf(initialProduct.photoUrl) }
+    var customCoverHighResBase64 by remember(initialProduct.id) { mutableStateOf("") }
+    var isStylizingWithAi by remember { mutableStateOf(false) }
+    var stylizeFeedback by remember { mutableStateOf<String?>(null) }
+    var stylizeIsError by remember { mutableStateOf(false) }
+
     val rawCameraPhotoBase64 = remember(initialProduct.id, initialProduct.rawPhotoBase64) {
         initialProduct.rawPhotoBase64.ifBlank { initialProduct.photoBase64 }
     }
@@ -139,15 +150,18 @@ fun ConfirmGeminiProductDialog(
         )
     }
     var isSearchingMoreImages by remember { mutableStateOf(false) }
-    var searchCandidates by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searchCandidates by remember(initialProduct.id, initialCatalogCandidates) {
+        mutableStateOf(initialCatalogCandidates)
+    }
     var showFullscreenPhoto by remember { mutableStateOf(false) }
 
     var categoryDropdownExpanded by remember { mutableStateOf(false) }
 
-    val isUsingCatalog = currentPhotoBase64.isNotBlank() && currentPhotoBase64 != rawCameraPhotoBase64
-    val previewBitmap = remember(currentPhotoBase64) {
-        decodeBase64ToBitmap(currentPhotoBase64)
-    }
+    val isUsingCatalog = currentPhotoUrl.isNotBlank() || (currentPhotoBase64.isNotBlank() && currentPhotoBase64 != rawCameraPhotoBase64)
+    val previewBitmap = rememberProductBitmap(
+        imageUrl = currentPhotoUrl,
+        fallbackBase64 = currentPhotoBase64
+    )
 
     val safetyColor = when (safetyLevel) {
         ProductSafetyLevel.SAFE -> maternal.successText
@@ -182,6 +196,7 @@ fun ConfirmGeminiProductDialog(
             manufacturedIn = manufacturedIn.trim(),
             expirationDate = expirationDate.trim(),
             photoBase64 = currentPhotoBase64,
+            photoUrl = currentPhotoUrl,
             rawPhotoBase64 = rawCameraPhotoBase64,
             barcode = barcode.trim(),
             countryVariant = countryVariant.trim(),
@@ -313,13 +328,104 @@ fun ConfirmGeminiProductDialog(
                         title = name.ifBlank { initialProduct.name },
                         primaryPhotoBase64 = currentPhotoBase64.ifBlank { rawCameraPhotoBase64 },
                         secondaryPhotoBase64 = rawCameraPhotoBase64,
+                        primaryPhotoUrl = currentPhotoUrl,
+                        secondaryPhotoUrl = initialProduct.rawPhotoUrl,
                         primaryLabel = "Catálogo",
                         secondaryLabel = "Foto Real",
                         onDismiss = { showFullscreenPhoto = false }
                     )
                 }
 
-                // 2. Selector de Imagen: Alternar entre Catálogo Limpio, Foto de Cámara o Mejorar Portada
+                // Carrusel automático multi-tienda de portadas limpias encontradas
+                if (searchCandidates.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "✨ Elige la portada de catálogo (${searchCandidates.size} encontradas):",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            searchCandidates.forEach { candidate ->
+                                val bmp = remember(candidate.thumbBase64) { decodeBase64ToBitmap(candidate.thumbBase64) }
+                                val isSelected = currentPhotoUrl == candidate.imageUrl || currentPhotoBase64 == candidate.thumbBase64
+                                if (bmp != null) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .width(86.dp)
+                                            .clickable {
+                                                currentPhotoBase64 = candidate.thumbBase64
+                                                catalogPhotoBase64 = candidate.thumbBase64
+                                                currentPhotoUrl = candidate.imageUrl
+                                                customCoverHighResBase64 = ""
+                                                stylizeFeedback = null
+                                            },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color.White,
+                                        border = BorderStroke(
+                                            width = if (isSelected) 2.5.dp else 1.dp,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                        )
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(74.dp)
+                                                    .padding(4.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = candidate.title,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    contentScale = ContentScale.Fit
+                                                )
+                                            }
+                                            Surface(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+                                            ) {
+                                                Text(
+                                                    text = candidate.source,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Feedback del estilizado sin fondo IA
+                if (!stylizeFeedback.isNullOrBlank()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (stylizeIsError) maternal.dangerBg else maternal.successBg
+                    ) {
+                        Text(
+                            text = stylizeFeedback ?: "",
+                            modifier = Modifier.padding(8.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (stylizeIsError) maternal.dangerText else maternal.successText
+                        )
+                    }
+                }
+
+                // 2. Selector de Imagen: Alternar entre Catálogo Limpio, Foto Real, Quitar Fondo IA o Buscar Más
                 if (suggestCoverImprovement) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -328,7 +434,7 @@ fun ConfirmGeminiProductDialog(
                         border = BorderStroke(1.dp, maternal.warningBorder)
                     ) {
                         Text(
-                            text = "💡 Solo se detectó código de barras o etiqueta. Busca la portada oficial en Farmatodo/catálogo o toma una foto del artículo completo.",
+                            text = "💡 Solo se detectó código de barras o etiqueta. Busca en el carrusel multi-tienda, toma una foto del artículo completo o pulsa 'Quitar fondo IA'.",
                             modifier = Modifier.padding(10.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = maternal.warningText,
@@ -347,7 +453,10 @@ fun ConfirmGeminiProductDialog(
                     if (catalogPhotoBase64.isNotBlank()) {
                         FilterChip(
                             selected = isUsingCatalog,
-                            onClick = { currentPhotoBase64 = catalogPhotoBase64 },
+                            onClick = {
+                                currentPhotoBase64 = catalogPhotoBase64
+                                customCoverHighResBase64 = ""
+                            },
                             label = { Text("✨ Catálogo", fontSize = 11.sp) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer
@@ -357,12 +466,53 @@ fun ConfirmGeminiProductDialog(
                     if (rawCameraPhotoBase64.isNotBlank() && rawCameraPhotoBase64 != catalogPhotoBase64) {
                         FilterChip(
                             selected = !isUsingCatalog,
-                            onClick = { currentPhotoBase64 = rawCameraPhotoBase64 },
+                            onClick = {
+                                currentPhotoBase64 = rawCameraPhotoBase64
+                                currentPhotoUrl = ""
+                                customCoverHighResBase64 = originalCoverHighResBase64
+                            },
                             label = { Text("📷 Foto Real", fontSize = 11.sp) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer
                             )
                         )
+                    }
+
+                    val sourceForAi = originalCoverHighResBase64.ifBlank { rawCameraPhotoBase64 }
+                    if (onStylizeWithAi != null && sourceForAi.isNotBlank()) {
+                        Button(
+                            onClick = {
+                                if (!isStylizingWithAi) {
+                                    isStylizingWithAi = true
+                                    stylizeFeedback = "🪄 Recortando fondo con IA en el dispositivo..."
+                                    stylizeIsError = false
+                                    onStylizeWithAi(sourceForAi) { res ->
+                                        isStylizingWithAi = false
+                                        if (res.isSuccess) {
+                                            val enhanced = res.getOrThrow()
+                                            currentPhotoBase64 = enhanced.thumbBase64
+                                            catalogPhotoBase64 = enhanced.thumbBase64
+                                            currentPhotoUrl = ""
+                                            customCoverHighResBase64 = enhanced.highResBase64
+                                            stylizeFeedback = "✨ Fondo eliminado — lista como foto de catálogo HD para Drive"
+                                            stylizeIsError = false
+                                        } else {
+                                            stylizeFeedback = res.exceptionOrNull()?.message ?: "No se pudo recortar el fondo."
+                                            stylizeIsError = true
+                                        }
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            enabled = !isStylizingWithAi,
+                            contentPadding = ButtonDefaults.TextButtonContentPadding
+                        ) {
+                            if (isStylizingWithAi) {
+                                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = Color.White)
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            Text("🪄 Quitar fondo IA", fontSize = 11.sp)
+                        }
                     }
 
                     OutlinedButton(
@@ -394,7 +544,7 @@ fun ConfirmGeminiProductDialog(
                     }
                 }
 
-                // Sub-sección: Búsqueda manual de imagen de catálogo (Farmatodo Venezuela primero + Bing filtrado)
+                // Sub-sección: Búsqueda manual multi-tienda (Farmatodo VE, Locatel VE, Farmatodo CO, Web)
                 if (showSearchCandidates) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -403,7 +553,7 @@ fun ConfirmGeminiProductDialog(
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "Buscar otra imagen de catálogo (Farmatodo + Web):",
+                                text = "Buscar portadas limpias (Farmatodo + Locatel + Web):",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold
                             )
@@ -425,26 +575,12 @@ fun ConfirmGeminiProductDialog(
                                         if (customSearchQuery.isNotBlank() && !isSearchingMoreImages) {
                                             isSearchingMoreImages = true
                                             coroutineScope.launch {
-                                                val collected = mutableListOf<String>()
-                                                val ftHit = runCatching {
-                                                    farmatodoClient.lookupBenchmark(
-                                                        barcode = barcode,
-                                                        productName = customSearchQuery,
-                                                        brand = "",
-                                                        bcvRate = 1.0
-                                                    )
-                                                }.getOrNull()
-                                                if (!ftHit?.mediaImageUrl.isNullOrBlank()) {
-                                                    CatalogImageFetcher.downloadAndProcessThumbnail(ftHit.mediaImageUrl, maxDimension = 300)?.let {
-                                                        collected.add(it)
-                                                    }
-                                                }
-                                                val webFound = CatalogImageFetcher.searchMultipleThumbnails(
-                                                    query = customSearchQuery,
-                                                    limit = (5 - collected.size).coerceAtLeast(1)
+                                                val found = CatalogImageFetcher.searchCatalogCandidates(
+                                                    name = customSearchQuery,
+                                                    barcode = barcode,
+                                                    maxTotal = 8
                                                 )
-                                                webFound.forEach { if (it !in collected) collected.add(it) }
-                                                searchCandidates = collected
+                                                searchCandidates = found
                                                 isSearchingMoreImages = false
                                             }
                                         }
@@ -456,41 +592,6 @@ fun ConfirmGeminiProductDialog(
                                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                     } else {
                                         Text("Buscar", fontSize = 12.sp)
-                                    }
-                                }
-                            }
-
-                            if (searchCandidates.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    searchCandidates.forEach { candidateBase64 ->
-                                        val bmp = remember(candidateBase64) { decodeBase64ToBitmap(candidateBase64) }
-                                        if (bmp != null) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(70.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(Color.White)
-                                                    .border(BorderStroke(1.dp, Color.LightGray), RoundedCornerShape(8.dp))
-                                                    .clickable {
-                                                        currentPhotoBase64 = candidateBase64
-                                                        catalogPhotoBase64 = candidateBase64
-                                                        showSearchCandidates = false
-                                                    },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Image(
-                                                    bitmap = bmp.asImageBitmap(),
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(66.dp).padding(4.dp),
-                                                    contentScale = ContentScale.Fit
-                                                )
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -885,35 +986,39 @@ fun ConfirmGeminiProductDialog(
                     Button(
                         onClick = {
                             if (name.isNotBlank()) {
-                                onConfirm(
-                                    initialProduct.copy(
-                                        name = name.trim(),
-                                        brand = brand.trim(),
-                                        model = model.trim(),
-                                        category = category,
-                                        stageSize = stageSize.trim(),
-                                        packageCount = packageCount.coerceAtLeast(1),
-                                        unitsPerPackage = unitsPerPackage.coerceAtLeast(1),
-                                        quantityCurrent = totalCalculatedUnits,
-                                        status = status,
-                                        ingredients = ingredients.trim(),
-                                        risksAndWarnings = risksAndWarnings.trim(),
-                                        safetyLevel = safetyLevel,
-                                        manufacturedIn = manufacturedIn.trim(),
-                                        expirationDate = expirationDate.trim(),
-                                        photoBase64 = currentPhotoBase64,
-                                        rawPhotoBase64 = rawCameraPhotoBase64,
-                                        barcode = barcode.trim(),
-                                        countryVariant = countryVariant.trim(),
-                                        usefulUntilAge = usefulUntilAge.trim(),
-                                        missingInfoPrompt = "",
-                                        geminiOpinion = geminiOpinion.trim(),
-                                        registeredBy = registeredBy,
-                                        updatedAt = System.currentTimeMillis(),
-                                        referencePriceUsd = referencePriceText.toDoubleOrNull()?.takeIf { it > 0.0 },
-                                        referencePriceSource = if (referencePriceText.toDoubleOrNull() != null) "Cargado por $registeredBy" else ""
-                                    )
+                                val confirmedProduct = initialProduct.copy(
+                                    name = name.trim(),
+                                    brand = brand.trim(),
+                                    model = model.trim(),
+                                    category = category,
+                                    stageSize = stageSize.trim(),
+                                    packageCount = packageCount.coerceAtLeast(1),
+                                    unitsPerPackage = unitsPerPackage.coerceAtLeast(1),
+                                    quantityCurrent = totalCalculatedUnits,
+                                    status = status,
+                                    ingredients = ingredients.trim(),
+                                    risksAndWarnings = risksAndWarnings.trim(),
+                                    safetyLevel = safetyLevel,
+                                    manufacturedIn = manufacturedIn.trim(),
+                                    expirationDate = expirationDate.trim(),
+                                    photoBase64 = currentPhotoBase64,
+                                    photoUrl = currentPhotoUrl,
+                                    rawPhotoBase64 = rawCameraPhotoBase64,
+                                    barcode = barcode.trim(),
+                                    countryVariant = countryVariant.trim(),
+                                    usefulUntilAge = usefulUntilAge.trim(),
+                                    missingInfoPrompt = "",
+                                    geminiOpinion = geminiOpinion.trim(),
+                                    registeredBy = registeredBy,
+                                    updatedAt = System.currentTimeMillis(),
+                                    referencePriceUsd = referencePriceText.toDoubleOrNull()?.takeIf { it > 0.0 },
+                                    referencePriceSource = if (referencePriceText.toDoubleOrNull() != null) "Cargado por $registeredBy" else ""
                                 )
+                                if (onConfirmWithMedia != null) {
+                                    onConfirmWithMedia(confirmedProduct, currentPhotoUrl, customCoverHighResBase64)
+                                } else {
+                                    onConfirm(confirmedProduct)
+                                }
                             }
                         },
                         modifier = Modifier.weight(1f),

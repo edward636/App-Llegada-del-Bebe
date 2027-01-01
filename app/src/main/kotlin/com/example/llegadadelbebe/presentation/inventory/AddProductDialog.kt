@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,7 +51,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.llegadadelbebe.core.util.StudioEnhancedPhoto
 import com.example.llegadadelbebe.data.remote.CatalogImageFetcher
+import com.example.llegadadelbebe.data.remote.CatalogImageFetcher.CatalogImageCandidate
 import com.example.llegadadelbebe.domain.model.BabyProduct
 import com.example.llegadadelbebe.domain.model.ProductCategory
 import com.example.llegadadelbebe.domain.model.ProductStatus
@@ -60,8 +64,14 @@ import java.util.UUID
 @Composable
 fun AddProductDialog(
     defaultRegisteredBy: String = "Papá (Edward)",
+    externalPhotoBase64: String = "",
+    externalPhotoHighResBase64: String = "",
+    onPickPhotoCamera: (() -> Unit)? = null,
+    onPickPhotoGallery: (() -> Unit)? = null,
+    onStylizeWithAi: ((String, (Result<StudioEnhancedPhoto>) -> Unit) -> Unit)? = null,
     onDismiss: () -> Unit,
     onScanBarcode: (() -> Unit)? = null,
+    onSaveWithMedia: ((BabyProduct, String, String) -> Unit)? = null,
     onSave: (BabyProduct) -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -83,8 +93,12 @@ fun AddProductDialog(
     var notes by remember { mutableStateOf("") }
     var registeredBy by remember { mutableStateOf(defaultRegisteredBy) }
 
-    var photoBase64 by remember { mutableStateOf("") }
+    var photoBase64 by remember(externalPhotoBase64) { mutableStateOf(externalPhotoBase64) }
+    var photoUrl by remember { mutableStateOf("") }
+    var customHighResBase64 by remember(externalPhotoHighResBase64) { mutableStateOf(externalPhotoHighResBase64) }
+    var catalogCandidates by remember { mutableStateOf<List<CatalogImageCandidate>>(emptyList()) }
     var isSearchingImage by remember { mutableStateOf(false) }
+    var isStylizing by remember { mutableStateOf(false) }
 
     var categoryDropdownExpanded by remember { mutableStateOf(false) }
 
@@ -163,34 +177,125 @@ fun AddProductDialog(
                     )
                 }
 
-                // Botón para buscar foto de catálogo limpia en la web
-                if (photoBase64.isBlank() && (name.isNotBlank() || brand.isNotBlank())) {
-                    OutlinedButton(
-                        onClick = {
-                            if (!isSearchingImage) {
-                                isSearchingImage = true
-                                coroutineScope.launch {
-                                    val found = CatalogImageFetcher.fetchCleanCatalogThumbnail(
-                                        name = name,
-                                        brand = brand,
-                                        model = model,
-                                        category = selectedCategory.displayName
-                                    )
-                                    if (found != null) {
-                                        photoBase64 = found
+                // Botones de imagen: Cámara, Galería, Quitar fondo IA y Carrusel multi-tienda
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (onPickPhotoCamera != null) {
+                        OutlinedButton(onClick = onPickPhotoCamera, shape = RoundedCornerShape(10.dp)) {
+                            Text("📷 Cámara", fontSize = 11.sp)
+                        }
+                    }
+                    if (onPickPhotoGallery != null) {
+                        OutlinedButton(onClick = onPickPhotoGallery, shape = RoundedCornerShape(10.dp)) {
+                            Text("🖼️ Galería", fontSize = 11.sp)
+                        }
+                    }
+                    val aiSrc = customHighResBase64.ifBlank { photoBase64 }
+                    if (onStylizeWithAi != null && aiSrc.isNotBlank()) {
+                        Button(
+                            onClick = {
+                                if (!isStylizing) {
+                                    isStylizing = true
+                                    onStylizeWithAi(aiSrc) { res ->
+                                        isStylizing = false
+                                        if (res.isSuccess) {
+                                            val enhanced = res.getOrThrow()
+                                            photoBase64 = enhanced.thumbBase64
+                                            customHighResBase64 = enhanced.highResBase64
+                                            photoUrl = ""
+                                        }
                                     }
-                                    isSearchingImage = false
+                                }
+                            },
+                            enabled = !isStylizing,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("🪄 Quitar fondo", fontSize = 11.sp)
+                        }
+                    }
+                    if (name.isNotBlank() || brand.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                if (!isSearchingImage) {
+                                    isSearchingImage = true
+                                    coroutineScope.launch {
+                                        val found = CatalogImageFetcher.searchCatalogCandidates(
+                                            name = name,
+                                            brand = brand,
+                                            model = model,
+                                            barcode = barcode,
+                                            maxTotal = 6
+                                        )
+                                        catalogCandidates = found
+                                        if (photoBase64.isBlank()) {
+                                            found.firstOrNull()?.let {
+                                                photoBase64 = it.thumbBase64
+                                                photoUrl = it.imageUrl
+                                            }
+                                        }
+                                        isSearchingImage = false
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            if (isSearchingImage) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            Text("🔍 Catálogo", fontSize = 11.sp)
+                        }
+                    }
+                }
+
+                if (catalogCandidates.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        catalogCandidates.forEach { cand ->
+                            val bmp = remember(cand.thumbBase64) { decodeBase64ToBitmap(cand.thumbBase64) }
+                            val selected = photoUrl == cand.imageUrl
+                            if (bmp != null) {
+                                Surface(
+                                    modifier = Modifier
+                                        .width(74.dp)
+                                        .clickable {
+                                            photoBase64 = cand.thumbBase64
+                                            photoUrl = cand.imageUrl
+                                            customHighResBase64 = ""
+                                        },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color.White,
+                                    border = BorderStroke(
+                                        if (selected) 2.dp else 1.dp,
+                                        if (selected) MaterialTheme.colorScheme.primary else Color.LightGray
+                                    )
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = cand.title,
+                                            modifier = Modifier.height(58.dp).fillMaxWidth().padding(4.dp),
+                                            contentScale = ContentScale.Fit
+                                        )
+                                        Text(
+                                            text = cand.source,
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        if (isSearchingImage) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.width(6.dp))
                         }
-                        Text("✨ Buscar foto de catálogo limpia en internet")
                     }
                 }
 
@@ -375,32 +480,36 @@ fun AddProductDialog(
                             if (name.isNotBlank()) {
                                 val totalUnits = (packageCount * unitsPerPackage).coerceAtLeast(1)
                                 val parsedRefPrice = referencePriceText.toDoubleOrNull()?.takeIf { it > 0.0 }
-                                onSave(
-                                    BabyProduct(
-                                        id = UUID.randomUUID().toString(),
-                                        name = name.trim(),
-                                        brand = brand.trim(),
-                                        model = model.trim(),
-                                        category = selectedCategory,
-                                        stageSize = stageSize.trim(),
-                                        packageCount = packageCount,
-                                        unitsPerPackage = unitsPerPackage,
-                                        quantityCurrent = totalUnits,
-                                        ingredients = ingredients.trim(),
-                                        manufacturedIn = manufacturedIn.trim(),
-                                        expirationDate = expirationDate.trim(),
-                                        photoBase64 = photoBase64,
-                                        rawPhotoBase64 = photoBase64,
-                                        barcode = barcode.trim(),
-                                        countryVariant = countryVariant.trim(),
-                                        usefulUntilAge = usefulUntilAge.trim(),
-                                        notes = notes.trim(),
-                                        registeredBy = registeredBy,
-                                        updatedAt = System.currentTimeMillis(),
-                                        referencePriceUsd = parsedRefPrice,
-                                        referencePriceSource = if (parsedRefPrice != null) "Cargado por $registeredBy" else ""
-                                    )
+                                val savedProd = BabyProduct(
+                                    id = UUID.randomUUID().toString(),
+                                    name = name.trim(),
+                                    brand = brand.trim(),
+                                    model = model.trim(),
+                                    category = selectedCategory,
+                                    stageSize = stageSize.trim(),
+                                    packageCount = packageCount,
+                                    unitsPerPackage = unitsPerPackage,
+                                    quantityCurrent = totalUnits,
+                                    ingredients = ingredients.trim(),
+                                    manufacturedIn = manufacturedIn.trim(),
+                                    expirationDate = expirationDate.trim(),
+                                    photoBase64 = photoBase64,
+                                    photoUrl = photoUrl,
+                                    rawPhotoBase64 = photoBase64,
+                                    barcode = barcode.trim(),
+                                    countryVariant = countryVariant.trim(),
+                                    usefulUntilAge = usefulUntilAge.trim(),
+                                    notes = notes.trim(),
+                                    registeredBy = registeredBy,
+                                    updatedAt = System.currentTimeMillis(),
+                                    referencePriceUsd = parsedRefPrice,
+                                    referencePriceSource = if (parsedRefPrice != null) "Cargado por $registeredBy" else ""
                                 )
+                                if (onSaveWithMedia != null) {
+                                    onSaveWithMedia(savedProd, photoUrl, customHighResBase64)
+                                } else {
+                                    onSave(savedProd)
+                                }
                             }
                         },
                         modifier = Modifier.weight(1f),

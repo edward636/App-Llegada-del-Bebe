@@ -56,8 +56,11 @@ data class BabyProduct(
     val safetyLevel: ProductSafetyLevel = ProductSafetyLevel.SAFE,
     val manufacturedIn: String = "",  // País o lugar de origen/fabricación
     val expirationDate: String = "",  // Fecha de vencimiento/caducidad (si aplica)
-    val photoBase64: String = "",     // Miniatura optimizada en Base64 de la foto de catálogo limpia o de cámara
+    val photoBase64: String = "",     // Miniatura optimizada en Base64 (fallback offline / retrocompatibilidad)
     val rawPhotoBase64: String = "",  // Miniatura de la foto real tomada con la cámara (respaldo)
+    val photoUrl: String = "",        // URL HD en Google Drive (01_Portadas_Catalogo) o catálogo oficial
+    val rawPhotoUrl: String = "",     // URL HD en Google Drive de la foto original tomada
+    val galleryPhotoUrls: List<String> = emptyList(), // URLs HD en Drive de todas las fotos (frente, ingredientes, etiqueta, código)
     val barcode: String = "",         // Código de barras (EAN-13, UPC)
     val countryVariant: String = "",  // Variante regional (ej: "Venezuela 🇻🇪", "Internacional")
     val usefulUntilAge: String = "",  // Ropita: hasta qué edad/meses es útil
@@ -71,6 +74,12 @@ data class BabyProduct(
     val requiresChemicalIngredients: Boolean = true // false para accesorios físicos/textiles sin INCI
 ) {
     val hasReferencePrice: Boolean get() = referencePriceUsd != null && referencePriceUsd > 0.0
+    val hasAnyPhoto: Boolean
+        get() = photoUrl.isNotBlank() ||
+            photoBase64.isNotBlank() ||
+            rawPhotoUrl.isNotBlank() ||
+            rawPhotoBase64.isNotBlank() ||
+            galleryPhotoUrls.isNotEmpty()
 
     /**
      * Determina de forma confiable si este artículo realmente necesita foto del reverso con ingredientes INCI.

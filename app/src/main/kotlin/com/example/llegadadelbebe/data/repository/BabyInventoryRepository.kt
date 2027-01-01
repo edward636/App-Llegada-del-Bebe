@@ -149,18 +149,22 @@ class BabyInventoryRepository(
                     mergedProducts.add(remote)
                 } else {
                     if (local.updatedAt > remote.updatedAt) {
-                        val finalLocal = if (local.photoBase64.isBlank() && remote.photoBase64.isNotBlank()) {
-                            local.copy(photoBase64 = remote.photoBase64)
-                        } else local
+                        val finalLocal = local.copy(
+                            photoBase64 = local.photoBase64.ifBlank { remote.photoBase64 },
+                            photoUrl = local.photoUrl.ifBlank { remote.photoUrl },
+                            rawPhotoUrl = local.rawPhotoUrl.ifBlank { remote.rawPhotoUrl },
+                            galleryPhotoUrls = local.galleryPhotoUrls.ifEmpty { remote.galleryPhotoUrls }
+                        )
                         mergedProducts.add(finalLocal)
                         itemsToUpload.add(finalLocal)
                     } else {
-                        val finalRemote = if (remote.photoBase64.isBlank() && local.photoBase64.isNotBlank()) {
-                            remote.copy(
-                                photoBase64 = local.photoBase64,
-                                rawPhotoBase64 = local.rawPhotoBase64
-                            )
-                        } else remote
+                        val finalRemote = remote.copy(
+                            photoBase64 = remote.photoBase64.ifBlank { local.photoBase64 },
+                            rawPhotoBase64 = remote.rawPhotoBase64.ifBlank { local.rawPhotoBase64 },
+                            photoUrl = remote.photoUrl.ifBlank { local.photoUrl },
+                            rawPhotoUrl = remote.rawPhotoUrl.ifBlank { local.rawPhotoUrl },
+                            galleryPhotoUrls = remote.galleryPhotoUrls.ifEmpty { local.galleryPhotoUrls }
+                        )
                         mergedProducts.add(finalRemote)
                         localPreferences?.removePendingUploadProductId(remote.id)
                     }

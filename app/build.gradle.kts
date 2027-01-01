@@ -11,8 +11,8 @@ android {
     applicationId = "com.example.llegadadelbebe"
     minSdk = 26
     targetSdk = 36
-    versionCode = 33
-    versionName = "1.8.1"
+    versionCode = 34
+    versionName = "1.9.0"
   }
 
   buildTypes {
@@ -85,6 +85,7 @@ dependencies {
   implementation(libs.androidx.navigation3.runtime)
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
 
-  // ML Kit Barcode Scanning (On-Device)
+  // ML Kit Barcode Scanning & Subject Segmentation (On-Device, gratis y offline)
   implementation("com.google.mlkit:barcode-scanning:17.3.0")
+  implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
 }

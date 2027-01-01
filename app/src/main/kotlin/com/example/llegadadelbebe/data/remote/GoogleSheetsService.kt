@@ -21,6 +21,12 @@ data class SystemRecordData(
     val updatedAt: Long = 0L
 )
 
+data class DrivePhotoUploadResult(
+    val fileId: String,
+    val imageUrl: String,
+    val folderUrl: String = ""
+)
+
 /**
  * Cliente de sincronización para Google Sheets mediante Google Apps Script Web App.
  * Maneja la redirección 302 (POST -> GET en script.googleusercontent.com) propia de Apps Script
@@ -113,6 +119,16 @@ class GoogleSheetsService {
                 val photoBase64 = item.optString("photoBase64").ifBlank {
                     metaJson?.optString("photoBase64", "") ?: ""
                 }
+                val photoUrl = metaJson?.optString("photoUrl", "") ?: ""
+                val rawPhotoUrl = metaJson?.optString("rawPhotoUrl", "") ?: ""
+                val galleryArr = metaJson?.optJSONArray("galleryPhotoUrls")
+                val galleryPhotoUrls = mutableListOf<String>()
+                if (galleryArr != null) {
+                    for (g in 0 until galleryArr.length()) {
+                        val u = galleryArr.optString(g, "").trim()
+                        if (u.isNotBlank()) galleryPhotoUrls.add(u)
+                    }
+                }
                 val barcode = metaJson?.optString("barcode", "") ?: ""
                 val countryVariant = metaJson?.optString("countryVariant", "") ?: ""
                 val usefulUntilAge = metaJson?.optString("usefulUntilAge", "") ?: ""
@@ -142,6 +158,9 @@ class GoogleSheetsService {
                         manufacturedIn = manufacturedIn,
                         expirationDate = expirationDate,
                         photoBase64 = photoBase64,
+                        photoUrl = photoUrl,
+                        rawPhotoUrl = rawPhotoUrl,
+                        galleryPhotoUrls = galleryPhotoUrls,
                         barcode = barcode,
                         countryVariant = countryVariant,
                         usefulUntilAge = usefulUntilAge,
@@ -399,6 +418,43 @@ class GoogleSheetsService {
         }
     }
 
+    /**
+     * Sube una imagen HD en Base64 a Google Drive compartido (carpeta 'Fotos_Inventario_Ethan')
+     * mediante Google Apps Script v2.2 y devuelve su URL CDN directa para Edward y Britney.
+     */
+    suspend fun uploadPhotoToDrive(
+        webAppUrl: String,
+        base64Data: String,
+        fileName: String,
+        folderType: String = "cover",
+        mimeType: String = "image/jpeg"
+    ): Result<DrivePhotoUploadResult> = withContext(Dispatchers.IO) {
+        try {
+            val payload = JSONObject().apply {
+                put("action", "uploadPhoto")
+                put("base64Data", base64Data)
+                put("fileName", fileName)
+                put("folderType", folderType)
+                put("mimeType", mimeType)
+            }
+            val response = executePostToAppsScript(webAppUrl, payload.toString())
+            val json = JSONObject(response)
+            if (json.optString("status") == "success" && json.optString("imageUrl").isNotBlank()) {
+                Result.success(
+                    DrivePhotoUploadResult(
+                        fileId = json.optString("fileId"),
+                        imageUrl = json.optString("imageUrl"),
+                        folderUrl = json.optString("folderUrl")
+                    )
+                )
+            } else {
+                Result.failure(RuntimeException(json.optString("message", "No se pudo subir la imagen a Google Drive")))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     private fun packNotesWithMeta(product: BabyProduct): String {
         val meta = JSONObject().apply {
             put("packageCount", product.packageCount)
@@ -410,8 +466,19 @@ class GoogleSheetsService {
             if (product.referencePriceSource.isNotBlank()) {
                 put("referencePriceSource", product.referencePriceSource)
             }
-            // Guardar miniatura (< 25,000 chars) para sincronización entre ambos teléfonos
-            if (product.photoBase64.isNotBlank() && product.photoBase64.length < 25000) {
+            if (product.photoUrl.isNotBlank()) {
+                put("photoUrl", product.photoUrl)
+            }
+            if (product.rawPhotoUrl.isNotBlank()) {
+                put("rawPhotoUrl", product.rawPhotoUrl)
+            }
+            if (product.galleryPhotoUrls.isNotEmpty()) {
+                val arr = JSONArray()
+                product.galleryPhotoUrls.forEach { arr.put(it) }
+                put("galleryPhotoUrls", arr)
+            }
+            // Solo guardar miniatura Base64 si NO hay URL HD en Drive (retrocompatibilidad con v2.1)
+            if (product.photoUrl.isBlank() && product.photoBase64.isNotBlank() && product.photoBase64.length < 25000) {
                 put("photoBase64", product.photoBase64)
             }
         }

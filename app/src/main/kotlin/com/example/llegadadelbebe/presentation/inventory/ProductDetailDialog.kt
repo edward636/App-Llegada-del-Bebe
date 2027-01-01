@@ -58,6 +58,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.llegadadelbebe.core.storage.LocalPreferences
+import com.example.llegadadelbebe.core.util.StudioEnhancedPhoto
+import com.example.llegadadelbebe.core.util.rememberProductBitmap
+import com.example.llegadadelbebe.data.remote.CatalogImageFetcher.CatalogImageCandidate
 import com.example.llegadadelbebe.data.remote.FarmatodoApiClient
 import com.example.llegadadelbebe.domain.model.FarmatodoProductBenchmark
 import java.util.Locale
@@ -85,6 +88,8 @@ fun ProductDetailDialog(
     onDismiss: () -> Unit,
     onPickNewCoverCamera: (() -> Unit)? = null,
     onPickNewCoverGallery: (() -> Unit)? = null,
+    onStylizeWithAi: ((String, (Result<StudioEnhancedPhoto>) -> Unit) -> Unit)? = null,
+    onUpdateProductWithMedia: ((BabyProduct, String, String) -> Unit)? = null,
     onUpdateProduct: (BabyProduct) -> Unit,
     onDeleteProduct: (String) -> Unit
 ) {
@@ -114,20 +119,28 @@ fun ProductDetailDialog(
     var farmatodoSearchMessage by remember { mutableStateOf("") }
 
     var currentPhotoBase64 by remember(product.id, product.photoBase64) { mutableStateOf(product.photoBase64) }
+    var currentPhotoUrl by remember(product.id, product.photoUrl) { mutableStateOf(product.photoUrl) }
+    var customCoverHighResBase64 by remember(product.id) { mutableStateOf("") }
+    var isStylizingWithAi by remember { mutableStateOf(false) }
+    var stylizeStatus by remember { mutableStateOf<String?>(null) }
     var isShowingRawPhoto by remember { mutableStateOf(false) }
     val rawPhotoBase64 = product.rawPhotoBase64
+    val rawPhotoUrl = product.rawPhotoUrl
 
     var isSearchingCatalogImage by remember { mutableStateOf(false) }
-    var searchCandidates by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searchCandidates by remember { mutableStateOf<List<CatalogImageCandidate>>(emptyList()) }
     var showCandidatesRow by remember { mutableStateOf(false) }
     var showFullscreenPhoto by remember { mutableStateOf(false) }
+    var fullscreenGalleryUrl by remember { mutableStateOf<String?>(null) }
 
+    val activeUrlToDisplay = if (isShowingRawPhoto && rawPhotoUrl.isNotBlank()) rawPhotoUrl else currentPhotoUrl
     val activePhotoToDisplay = if (isShowingRawPhoto && rawPhotoBase64.isNotBlank()) rawPhotoBase64 else currentPhotoBase64
-    val decodedBitmap = remember(activePhotoToDisplay) {
-        decodeBase64ToBitmap(activePhotoToDisplay)
-    }
+    val decodedBitmap = rememberProductBitmap(
+        imageUrl = activeUrlToDisplay,
+        fallbackBase64 = activePhotoToDisplay
+    )
 
-    val isCatalogActive = currentPhotoBase64.isNotBlank() && currentPhotoBase64 != rawPhotoBase64
+    val isCatalogActive = currentPhotoUrl.isNotBlank() || (currentPhotoBase64.isNotBlank() && currentPhotoBase64 != rawPhotoBase64)
 
     val safetyColor = when (product.safetyLevel) {
         ProductSafetyLevel.SAFE -> Color(0xFF2E7D32)
@@ -247,13 +260,76 @@ fun ProductDetailDialog(
                         title = product.name,
                         primaryPhotoBase64 = currentPhotoBase64.ifBlank { rawPhotoBase64 },
                         secondaryPhotoBase64 = rawPhotoBase64,
+                        primaryPhotoUrl = currentPhotoUrl,
+                        secondaryPhotoUrl = rawPhotoUrl,
                         primaryLabel = "Catálogo",
                         secondaryLabel = "Cámara",
                         onDismiss = { showFullscreenPhoto = false }
                     )
                 }
 
-                // Selector de Imagen y Botón de Búsqueda de Catálogo (Farmatodo + Web) / Reemplazo de portada
+                fullscreenGalleryUrl?.let { gUrl ->
+                    FullscreenZoomableImageDialog(
+                        title = "${product.name} (Original)",
+                        primaryPhotoBase64 = "",
+                        primaryPhotoUrl = gUrl,
+                        primaryLabel = "Original",
+                        onDismiss = { fullscreenGalleryUrl = null }
+                    )
+                }
+
+                // Galería de fotos originales guardadas en Google Drive
+                if (product.galleryPhotoUrls.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "📸 Fotos originales guardadas en Drive (${product.galleryPhotoUrls.size}):",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            product.galleryPhotoUrls.forEach { gUrl ->
+                                val gBmp = rememberProductBitmap(imageUrl = gUrl, fallbackBase64 = "")
+                                Surface(
+                                    modifier = Modifier
+                                        .size(62.dp)
+                                        .clickable { fullscreenGalleryUrl = gUrl },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color.White,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                ) {
+                                    if (gBmp != null) {
+                                        Image(
+                                            bitmap = gBmp.asImageBitmap(),
+                                            contentDescription = "Foto original",
+                                            modifier = Modifier.padding(2.dp),
+                                            contentScale = ContentScale.Crop
+                                        )
+                                    } else {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!stylizeStatus.isNullOrBlank()) {
+                    Text(
+                        text = stylizeStatus ?: "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                // Selector de Imagen y Botón de Búsqueda de Catálogo (Farmatodo + Locatel + Web) / Reemplazo de portada
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -261,7 +337,9 @@ fun ProductDetailDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (rawPhotoBase64.isNotBlank() && currentPhotoBase64.isNotBlank() && currentPhotoBase64 != rawPhotoBase64) {
+                    if ((rawPhotoUrl.isNotBlank() && currentPhotoUrl != rawPhotoUrl) ||
+                        (rawPhotoBase64.isNotBlank() && currentPhotoBase64.isNotBlank() && currentPhotoBase64 != rawPhotoBase64)
+                    ) {
                         FilterChip(
                             selected = !isShowingRawPhoto,
                             onClick = { isShowingRawPhoto = false },
@@ -279,26 +357,15 @@ fun ProductDetailDialog(
                             if (!isSearchingCatalogImage) {
                                 isSearchingCatalogImage = true
                                 coroutineScope.launch {
-                                    val query = listOf(product.brand, product.name, product.model)
-                                        .filter { it.isNotBlank() }.joinToString(" ")
-                                    val collected = mutableListOf<String>()
-                                    val ftHit = runCatching {
-                                        FarmatodoApiClient().lookupBenchmark(
-                                            barcode = product.barcode,
-                                            productName = query,
-                                            brand = "",
-                                            bcvRate = 1.0
-                                        )
-                                    }.getOrNull()
-                                    if (!ftHit?.mediaImageUrl.isNullOrBlank()) {
-                                        CatalogImageFetcher.downloadAndProcessThumbnail(ftHit.mediaImageUrl, maxDimension = 300)?.let {
-                                            collected.add(it)
-                                        }
-                                    }
-                                    val list = CatalogImageFetcher.searchMultipleThumbnails(query, limit = (5 - collected.size).coerceAtLeast(1))
-                                    list.forEach { if (it !in collected) collected.add(it) }
-                                    searchCandidates = collected
-                                    showCandidatesRow = collected.isNotEmpty()
+                                    val found = CatalogImageFetcher.searchCatalogCandidates(
+                                        name = product.name,
+                                        brand = product.brand,
+                                        model = product.model,
+                                        barcode = product.barcode,
+                                        maxTotal = 8
+                                    )
+                                    searchCandidates = found
+                                    showCandidatesRow = found.isNotEmpty()
                                     isSearchingCatalogImage = false
                                 }
                             }
@@ -311,6 +378,36 @@ fun ProductDetailDialog(
                             Spacer(modifier = Modifier.width(4.dp))
                         }
                         Text("🔍 Buscar catálogo", fontSize = 11.sp)
+                    }
+
+                    val sourceForAi = rawPhotoBase64.ifBlank { currentPhotoBase64 }
+                    if (onStylizeWithAi != null && sourceForAi.isNotBlank()) {
+                        Button(
+                            onClick = {
+                                if (!isStylizingWithAi) {
+                                    isStylizingWithAi = true
+                                    stylizeStatus = "🪄 Quitando fondo con IA..."
+                                    onStylizeWithAi(sourceForAi) { res ->
+                                        isStylizingWithAi = false
+                                        if (res.isSuccess) {
+                                            val enhanced = res.getOrThrow()
+                                            currentPhotoBase64 = enhanced.thumbBase64
+                                            currentPhotoUrl = ""
+                                            customCoverHighResBase64 = enhanced.highResBase64
+                                            isShowingRawPhoto = false
+                                            stylizeStatus = "✨ Fondo eliminado — toca Guardar Cambios para subir a Drive"
+                                        } else {
+                                            stylizeStatus = res.exceptionOrNull()?.message ?: "No se pudo estilizar la foto."
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !isStylizingWithAi,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("🪄 Quitar fondo IA", fontSize = 11.sp)
+                        }
                     }
 
                     if (onPickNewCoverCamera != null) {
@@ -334,7 +431,7 @@ fun ProductDetailDialog(
                     }
                 }
 
-                // Galería de candidatos encontrados si se buscó
+                // Galería de candidatos multi-tienda encontrados si se buscó
                 if (showCandidatesRow && searchCandidates.isNotEmpty()) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -343,7 +440,7 @@ fun ProductDetailDialog(
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "Toca para aplicar foto limpia de catálogo:",
+                                text = "Toca para aplicar portada de catálogo (Farmatodo + Locatel + Web):",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -354,36 +451,57 @@ fun ProductDetailDialog(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                searchCandidates.forEach { candidateBase64 ->
-                                    val bmp = remember(candidateBase64) { decodeBase64ToBitmap(candidateBase64) }
+                                searchCandidates.forEach { candidate ->
+                                    val bmp = remember(candidate.thumbBase64) { decodeBase64ToBitmap(candidate.thumbBase64) }
+                                    val isSelected = currentPhotoUrl == candidate.imageUrl || currentPhotoBase64 == candidate.thumbBase64
                                     if (bmp != null) {
-                                        Box(
+                                        Surface(
                                             modifier = Modifier
-                                                .size(68.dp)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(Color.White)
-                                                .border(
-                                                    BorderStroke(
-                                                        if (currentPhotoBase64 == candidateBase64) 2.dp else 1.dp,
-                                                        if (currentPhotoBase64 == candidateBase64) MaterialTheme.colorScheme.primary else Color.LightGray
-                                                    ),
-                                                    RoundedCornerShape(8.dp)
-                                                )
+                                                .width(82.dp)
                                                 .clickable {
-                                                    currentPhotoBase64 = candidateBase64
+                                                    currentPhotoBase64 = candidate.thumbBase64
+                                                    currentPhotoUrl = candidate.imageUrl
+                                                    customCoverHighResBase64 = ""
                                                     isShowingRawPhoto = false
                                                     showCandidatesRow = false
                                                 },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Image(
-                                                bitmap = bmp.asImageBitmap(),
-                                                contentDescription = null,
-                                                modifier = Modifier
-                                                    .size(64.dp)
-                                                    .padding(4.dp),
-                                                contentScale = ContentScale.Fit
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = Color.White,
+                                            border = BorderStroke(
+                                                if (isSelected) 2.dp else 1.dp,
+                                                if (isSelected) MaterialTheme.colorScheme.primary else Color.LightGray
                                             )
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(66.dp)
+                                                        .padding(4.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Image(
+                                                        bitmap = bmp.asImageBitmap(),
+                                                        contentDescription = candidate.title,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        contentScale = ContentScale.Fit
+                                                    )
+                                                }
+                                                Surface(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+                                                ) {
+                                                    Text(
+                                                        text = candidate.source,
+                                                        modifier = Modifier.padding(2.dp),
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -868,19 +986,23 @@ fun ProductDetailDialog(
                     Button(
                         onClick = {
                             val totalUnits = packageCount * effectiveUnits
-                            onUpdateProduct(
-                                product.copy(
-                                    packageCount = packageCount,
-                                    unitsPerPackage = effectiveUnits,
-                                    quantityCurrent = totalUnits,
-                                    quantityTarget = totalUnits,
-                                    status = status,
-                                    photoBase64 = currentPhotoBase64,
-                                    referencePriceUsd = referencePriceUsd,
-                                    referencePriceSource = referencePriceSource,
-                                    updatedAt = System.currentTimeMillis()
-                                )
+                            val updatedProd = product.copy(
+                                packageCount = packageCount,
+                                unitsPerPackage = effectiveUnits,
+                                quantityCurrent = totalUnits,
+                                quantityTarget = totalUnits,
+                                status = status,
+                                photoBase64 = currentPhotoBase64,
+                                photoUrl = currentPhotoUrl,
+                                referencePriceUsd = referencePriceUsd,
+                                referencePriceSource = referencePriceSource,
+                                updatedAt = System.currentTimeMillis()
                             )
+                            if (onUpdateProductWithMedia != null) {
+                                onUpdateProductWithMedia(updatedProd, currentPhotoUrl, customCoverHighResBase64)
+                            } else {
+                                onUpdateProduct(updatedProd)
+                            }
                         },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)

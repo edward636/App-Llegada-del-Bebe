@@ -20,14 +20,22 @@ class FarmatodoApiClient {
     companion object {
         private const val ALGOLIA_APP_ID = "VCOJEYD2PO"
         private const val ALGOLIA_API_KEY = "869a91e98550dd668b8b1dc04bca9011"
-        private const val ALGOLIA_INDEX = "products-venezuela"
+        const val INDEX_VENEZUELA = "products-venezuela"
+        const val INDEX_COLOMBIA = "products-colombia"
         private const val SEARCH_ENDPOINT =
-            "https://$ALGOLIA_APP_ID-dsn.algolia.net/1/indexes/$ALGOLIA_INDEX/query"
+            "https://$ALGOLIA_APP_ID-dsn.algolia.net/1/indexes/$INDEX_VENEZUELA/query"
     }
 
     suspend fun searchProducts(
         query: String,
         bcvRate: Double,
+        limit: Int = 5
+    ): List<FarmatodoProductBenchmark> = searchProductsInIndex(INDEX_VENEZUELA, query, bcvRate, limit)
+
+    suspend fun searchProductsInIndex(
+        indexName: String,
+        query: String,
+        bcvRate: Double = 1.0,
         limit: Int = 5
     ): List<FarmatodoProductBenchmark> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
@@ -35,7 +43,8 @@ class FarmatodoApiClient {
 
         var conn: HttpURLConnection? = null
         try {
-            val endpointWithAuth = "$SEARCH_ENDPOINT?x-algolia-application-id=$ALGOLIA_APP_ID&x-algolia-api-key=$ALGOLIA_API_KEY"
+            val endpointWithAuth =
+                "https://$ALGOLIA_APP_ID-dsn.algolia.net/1/indexes/$indexName/query?x-algolia-application-id=$ALGOLIA_APP_ID&x-algolia-api-key=$ALGOLIA_API_KEY"
             val url = URL(endpointWithAuth)
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"

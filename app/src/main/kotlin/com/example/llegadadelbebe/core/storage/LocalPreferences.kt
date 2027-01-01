@@ -93,8 +93,15 @@ class LocalPreferences(context: Context) {
                     put("safetyLevel", item.safetyLevel.name)
                     put("manufacturedIn", item.manufacturedIn)
                     put("expirationDate", item.expirationDate)
-                    put("photoBase64", item.photoBase64)
-                    put("rawPhotoBase64", item.rawPhotoBase64)
+                    put("photoBase64", if (item.photoUrl.isBlank()) item.photoBase64 else "")
+                    put("rawPhotoBase64", if (item.rawPhotoUrl.isBlank()) item.rawPhotoBase64 else "")
+                    if (item.photoUrl.isNotBlank()) put("photoUrl", item.photoUrl)
+                    if (item.rawPhotoUrl.isNotBlank()) put("rawPhotoUrl", item.rawPhotoUrl)
+                    if (item.galleryPhotoUrls.isNotEmpty()) {
+                        val gArr = JSONArray()
+                        item.galleryPhotoUrls.forEach { gArr.put(it) }
+                        put("galleryPhotoUrls", gArr)
+                    }
                     put("barcode", item.barcode)
                     put("countryVariant", item.countryVariant)
                     put("usefulUntilAge", item.usefulUntilAge)
@@ -150,6 +157,17 @@ class LocalPreferences(context: Context) {
                         expirationDate = obj.optString("expirationDate", "N/A"),
                         photoBase64 = obj.optString("photoBase64", ""),
                         rawPhotoBase64 = obj.optString("rawPhotoBase64", ""),
+                        photoUrl = obj.optString("photoUrl", ""),
+                        rawPhotoUrl = obj.optString("rawPhotoUrl", ""),
+                        galleryPhotoUrls = buildList {
+                            val gArr = obj.optJSONArray("galleryPhotoUrls")
+                            if (gArr != null) {
+                                for (g in 0 until gArr.length()) {
+                                    val u = gArr.optString(g, "").trim()
+                                    if (u.isNotBlank()) add(u)
+                                }
+                            }
+                        },
                         barcode = obj.optString("barcode", ""),
                         countryVariant = obj.optString("countryVariant", ""),
                         usefulUntilAge = obj.optString("usefulUntilAge", ""),

@@ -1,7 +1,7 @@
 /**
  * ==============================================================================
- * GOOGLE APPS SCRIPT - BACKEND BASE DE DATOS Y DISTRIBUIDOR OTA (v2.1) 👶🍼💙🇻🇪
- * PROYECTO: APP "LLEGADA DEL BEBÉ" (EDWARD & BRITNEY)
+ * GOOGLE APPS SCRIPT - BACKEND BASE DE DATOS, DRIVE HD Y DISTRIBUIDOR OTA (v2.2) 👶🍼💙🇻🇪
+ * PROYECTO: APP "LLEGADA DE ETHAN" (EDWARD & BRITNEY)
  * ==============================================================================
  * ARQUITECTURA TÉCNICA Y AUDITORÍA:
  * 1. Base de Datos Multi-Hoja Limpia, Visible y Sincronizada:
@@ -30,6 +30,116 @@ const SHEET_STORES = "Comercios_GPS";
 const SHEET_TRASH = "Papelera_Auditoria";
 const SHEET_CONFIG = "App_Config";
 const META_TAG = "||META_JSON:";
+const DRIVE_ROOT_FOLDER_NAME = "Fotos_Inventario_Ethan";
+const DRIVE_COVERS_SUBFOLDER = "01_Portadas_Catalogo";
+const DRIVE_ORIGINALS_SUBFOLDER = "02_Fotos_Tomadas_Originales";
+
+/**
+ * Obtiene o crea la carpeta compartida en Google Drive de Edward para que Britney
+ * también pueda ver todas las fotos HD (portadas de catálogo y fotos originales).
+ */
+function getOrCreateSubfolder(parentFolder, name) {
+  const iter = parentFolder.getFoldersByName(name);
+  const folder = iter.hasNext() ? iter.next() : parentFolder.createFolder(name);
+  try {
+    folder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (_) {}
+  return folder;
+}
+
+function getOrCreateDriveFolders() {
+  const root = DriveApp.getRootFolder();
+  const rootFolder = getOrCreateSubfolder(root, DRIVE_ROOT_FOLDER_NAME);
+  const coversFolder = getOrCreateSubfolder(rootFolder, DRIVE_COVERS_SUBFOLDER);
+  const originalsFolder = getOrCreateSubfolder(rootFolder, DRIVE_ORIGINALS_SUBFOLDER);
+  return { rootFolder: rootFolder, coversFolder: coversFolder, originalsFolder: originalsFolder };
+}
+
+function saveBase64ImageToDrive(base64Data, fileName, folderType, mimeType) {
+  const cleanB64 = String(base64Data || "").replace(/^data:[^;]+;base64,/, "").trim();
+  if (!cleanB64) {
+    throw new Error("Imagen Base64 vacía");
+  }
+  const folders = getOrCreateDriveFolders();
+  const targetFolder = (folderType === "original") ? folders.originalsFolder : folders.coversFolder;
+  const safeName = String(fileName || ("ethan_item_" + Date.now() + ".jpg")).replace(/[^a-zA-Z0-9._-]/g, "_");
+  const safeMime = String(mimeType || "image/jpeg");
+  const bytes = Utilities.base64Decode(cleanB64);
+  const blob = Utilities.newBlob(bytes, safeMime, safeName);
+  const file = targetFolder.createFile(blob);
+  try {
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (_) {}
+  const fileId = file.getId();
+  return {
+    status: "success",
+    fileId: fileId,
+    imageUrl: "https://lh3.googleusercontent.com/d/" + fileId + "=w1080",
+    driveViewUrl: file.getUrl(),
+    folderUrl: folders.rootFolder.getUrl()
+  };
+}
+
+/**
+ * Migra hasta 15 productos con photoBase64 embebido a Google Drive y reemplaza
+ * el texto pesado por una URL ligera (baja el payload de ~612 KB a ~25 KB).
+ */
+function migrateEmbeddedPhotosToDrive(maxBatch) {
+  const limit = Number(maxBatch) || 15;
+  const sheet = getOrCreateSheet(SHEET_INVENTORY);
+  const rows = sheet.getDataRange().getValues();
+  let migratedCount = 0;
+  let remainingCount = 0;
+  const folders = getOrCreateDriveFolders();
+
+  for (let i = 1; i < rows.length; i++) {
+    const id = String(rows[i][0] || "");
+    if (!id || id.indexOf("SYS_") === 0) continue;
+    const status = String(rows[i][8] || "").toUpperCase().trim();
+    if (status === "DELETED") continue;
+
+    const rawNotes = String(rows[i][9] || "");
+    const tagIdx = rawNotes.indexOf(META_TAG);
+    if (tagIdx < 0) continue;
+
+    const cleanNotes = rawNotes.substring(0, tagIdx);
+    let meta;
+    try {
+      meta = JSON.parse(rawNotes.substring(tagIdx + META_TAG.length));
+    } catch (_) {
+      continue;
+    }
+
+    if (meta && meta.photoBase64 && String(meta.photoBase64).length > 100 && !meta.photoUrl) {
+      if (migratedCount < limit) {
+        try {
+          const uploaded = saveBase64ImageToDrive(
+            meta.photoBase64,
+            "cover_" + id + ".jpg",
+            "cover",
+            "image/jpeg"
+          );
+          meta.photoUrl = uploaded.imageUrl;
+          delete meta.photoBase64;
+          const updatedNotes = cleanNotes + META_TAG + JSON.stringify(meta);
+          sheet.getRange(i + 1, 10).setValue(updatedNotes);
+          migratedCount++;
+        } catch (err) {
+          remainingCount++;
+        }
+      } else {
+        remainingCount++;
+      }
+    }
+  }
+
+  return {
+    status: "success",
+    migratedCount: migratedCount,
+    remainingCount: remainingCount,
+    folderUrl: folders.rootFolder.getUrl()
+  };
+}
 
 /**
  * Obtiene o inicializa una hoja con su encabezado oficial, colores y formato.
@@ -96,10 +206,10 @@ function getOrCreateSheet(sheetName) {
       case SHEET_CONFIG:
         sheet.appendRow(["versionCode", "versionName", "apkUrl", "changelog", "updatedAt"]);
         sheet.appendRow([
-          30,
-          "1.7.0",
-          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.7.0/app-release.apk",
-          "Actualización v1.7.0: Rediseño maternal Nido Cálido y Noche de Cuna AMOLED para Ethan Eduardo, ilustraciones acuarela, animaciones fluidas, tipografía redondeada, íconos vectoriales, Speed Dial compacto y sincronización blindada con Mutex.",
+          34,
+          "1.9.0",
+          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.0/app-release.apk",
+          "Actualización v1.9.0: Fotos HD en Google Drive compartido para Edward y Britney, carrusel multi-tienda (Farmatodo, Locatel, Web) y estilizado IA sin fondo.",
           new Date().toISOString()
         ]);
         sheet.getRange(1, 1, 1, 5).setFontWeight("bold").setBackground("#D8F3DC");
@@ -124,29 +234,59 @@ function doGet(e) {
     try {
       const configSheet = getOrCreateSheet(SHEET_CONFIG);
       let vCode = Number(configSheet.getRange(2, 1).getValue()) || 0;
-      if (vCode < 30) {
+      if (vCode < 34) {
         configSheet.getRange(2, 1, 1, 5).setValues([[
-          30,
-          "1.7.0",
-          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.7.0/app-release.apk",
-          "Actualización v1.7.0: Rediseño maternal Nido Cálido y Noche de Cuna AMOLED para Ethan Eduardo, ilustraciones acuarela, animaciones fluidas, tipografía redondeada, íconos vectoriales, Speed Dial compacto y sincronización blindada con Mutex.",
+          34,
+          "1.9.0",
+          "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.0/app-release.apk",
+          "Actualización v1.9.0: Fotos HD en Google Drive compartido para Edward y Britney, carrusel multi-tienda (Farmatodo, Locatel, Web) y estilizado IA sin fondo.",
           new Date().toISOString()
         ]]);
       }
       const row = configSheet.getRange(2, 1, 1, 5).getValues()[0];
       return jsonResponse({
-        latestVersionCode: Number(row[0]) || 30,
-        latestVersionName: String(row[1]) || "1.7.0",
-        apkUrl: String(row[2]) || "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.7.0/app-release.apk",
-        changelog: String(row[3]) || "Actualización v1.7.0 oficial disponible."
+        latestVersionCode: Number(row[0]) || 34,
+        latestVersionName: String(row[1]) || "1.9.0",
+        apkUrl: String(row[2]) || "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.0/app-release.apk",
+        changelog: String(row[3]) || "Actualización v1.9.0 oficial disponible."
       });
     } catch (err) {
       return jsonResponse({
-        latestVersionCode: 30,
-        latestVersionName: "1.7.0",
-        apkUrl: "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.7.0/app-release.apk",
-        changelog: "Actualización v1.7.0 oficial disponible."
+        latestVersionCode: 34,
+        latestVersionName: "1.9.0",
+        apkUrl: "https://github.com/edward636/App-Llegada-del-Bebe/releases/download/v1.9.0/app-release.apk",
+        changelog: "Actualización v1.9.0 oficial disponible."
       });
+    }
+  }
+
+  // 1b. Carpeta compartida de Google Drive para fotos HD
+  if (action === "getDriveFolder") {
+    try {
+      const folders = getOrCreateDriveFolders();
+      return jsonResponse({
+        status: "success",
+        folderName: DRIVE_ROOT_FOLDER_NAME,
+        folderUrl: folders.rootFolder.getUrl(),
+        coversUrl: folders.coversFolder.getUrl(),
+        originalsUrl: folders.originalsFolder.getUrl()
+      });
+    } catch (err) {
+      return jsonResponse({ status: "error", message: err.toString() });
+    }
+  }
+
+  // 1c. Migración gradual de photoBase64 embebido en Sheets -> Google Drive HD
+  if (action === "migratePhotos") {
+    const lock = LockService.getScriptLock();
+    lock.tryLock(30000);
+    try {
+      const batch = (e && e.parameter && e.parameter.limit) ? Number(e.parameter.limit) : 15;
+      return jsonResponse(migrateEmbeddedPhotosToDrive(batch));
+    } catch (err) {
+      return jsonResponse({ status: "error", message: err.toString() });
+    } finally {
+      lock.releaseLock();
     }
   }
 
@@ -266,6 +406,17 @@ function doPost(e) {
   try {
     const payload = JSON.parse(e.postData.contents);
     const action = payload.action || "saveItem";
+
+    // 0. Subida directa de foto HD a Google Drive compartido (portada o foto original)
+    if (action === "uploadPhoto") {
+      const uploaded = saveBase64ImageToDrive(
+        payload.base64Data,
+        payload.fileName,
+        payload.folderType || "cover",
+        payload.mimeType || "image/jpeg"
+      );
+      return jsonResponse(uploaded);
+    }
 
     // 1. Eliminación explícita (Mover a Papelera de Auditoría)
     if (action === "deleteItem" || (payload.item && payload.item.status === "DELETED")) {
