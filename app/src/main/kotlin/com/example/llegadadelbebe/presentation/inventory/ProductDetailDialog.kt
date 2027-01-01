@@ -83,6 +83,8 @@ import kotlinx.coroutines.launch
 fun ProductDetailDialog(
     product: BabyProduct,
     onDismiss: () -> Unit,
+    onPickNewCoverCamera: (() -> Unit)? = null,
+    onPickNewCoverGallery: (() -> Unit)? = null,
     onUpdateProduct: (BabyProduct) -> Unit,
     onDeleteProduct: (String) -> Unit
 ) {
@@ -251,9 +253,11 @@ fun ProductDetailDialog(
                     )
                 }
 
-                // Selector de Imagen y Botón de Búsqueda de Catálogo
+                // Selector de Imagen y Botón de Búsqueda de Catálogo (Farmatodo + Web) / Reemplazo de portada
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -277,9 +281,24 @@ fun ProductDetailDialog(
                                 coroutineScope.launch {
                                     val query = listOf(product.brand, product.name, product.model)
                                         .filter { it.isNotBlank() }.joinToString(" ")
-                                    val list = CatalogImageFetcher.searchMultipleThumbnails(query, limit = 4)
-                                    searchCandidates = list
-                                    showCandidatesRow = list.isNotEmpty()
+                                    val collected = mutableListOf<String>()
+                                    val ftHit = runCatching {
+                                        FarmatodoApiClient().lookupBenchmark(
+                                            barcode = product.barcode,
+                                            productName = query,
+                                            brand = "",
+                                            bcvRate = 1.0
+                                        )
+                                    }.getOrNull()
+                                    if (!ftHit?.mediaImageUrl.isNullOrBlank()) {
+                                        CatalogImageFetcher.downloadAndProcessThumbnail(ftHit.mediaImageUrl, maxDimension = 300)?.let {
+                                            collected.add(it)
+                                        }
+                                    }
+                                    val list = CatalogImageFetcher.searchMultipleThumbnails(query, limit = (5 - collected.size).coerceAtLeast(1))
+                                    list.forEach { if (it !in collected) collected.add(it) }
+                                    searchCandidates = collected
+                                    showCandidatesRow = collected.isNotEmpty()
                                     isSearchingCatalogImage = false
                                 }
                             }
@@ -292,6 +311,26 @@ fun ProductDetailDialog(
                             Spacer(modifier = Modifier.width(4.dp))
                         }
                         Text("🔍 Buscar catálogo", fontSize = 11.sp)
+                    }
+
+                    if (onPickNewCoverCamera != null) {
+                        OutlinedButton(
+                            onClick = onPickNewCoverCamera,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("📷 Portada", fontSize = 11.sp)
+                        }
+                    }
+
+                    if (onPickNewCoverGallery != null) {
+                        OutlinedButton(
+                            onClick = onPickNewCoverGallery,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("🖼️ Galería", fontSize = 11.sp)
+                        }
                     }
                 }
 

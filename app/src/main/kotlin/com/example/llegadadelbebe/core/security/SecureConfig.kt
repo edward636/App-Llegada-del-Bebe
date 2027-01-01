@@ -43,7 +43,7 @@ object SecureConfig {
     /**
      * Algoritmo de descifrado reversible simétrico por máscara XOR compatible con JVM y Android (API 26+).
      */
-    private fun decrypt(base64Data: String, fallback: String): String {
+    fun decrypt(base64Data: String, fallback: String = ""): String {
         return try {
             val decodedBytes = Base64.getDecoder().decode(base64Data)
             val seedBytes = CRYPTO_SEED.toByteArray(Charsets.UTF_8)

@@ -6,6 +6,7 @@ import com.example.llegadadelbebe.core.util.BarcodeHelper
 import com.example.llegadadelbebe.data.remote.CatalogImageFetcher
 import com.example.llegadadelbebe.data.remote.FarmatodoApiClient
 import com.example.llegadadelbebe.data.remote.GeminiClient
+import com.example.llegadadelbebe.data.remote.GeminiImagePart
 import com.example.llegadadelbebe.data.repository.BabyInventoryRepository
 import com.example.llegadadelbebe.data.repository.CloudSyncStatus
 import com.example.llegadadelbebe.domain.model.BabyProduct
@@ -20,6 +21,33 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
+
+/**
+ * Rol que cumple cada fotografía adjunta en el escaneo multi-foto de inventario.
+ */
+enum class ScanPhotoRole(val label: String, val shortLabel: String) {
+    FULL_PRODUCT("Artículo completo (Portada)", "Portada"),
+    INGREDIENTS("Ingredientes / Reverso", "Ingredientes"),
+    LABEL("Etiqueta / Talla / Venc.", "Etiqueta"),
+    BARCODE("Código de barras", "Código");
+
+    fun next(): ScanPhotoRole {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
+/**
+ * Fotografía adjuntada por el usuario antes de enviarse en lote a Gemini multimodal.
+ */
+data class ScanPhotoAttachment(
+    val id: String = UUID.randomUUID().toString(),
+    val highResBase64: String,
+    val thumbBase64: String,
+    val detectedBarcode: String? = null,
+    val role: ScanPhotoRole = ScanPhotoRole.FULL_PRODUCT,
+    val isPreferredCover: Boolean = false
+)
 
 class InventoryViewModel(
     private val repository: BabyInventoryRepository,
@@ -169,15 +197,58 @@ class InventoryViewModel(
         onError: (String) -> Unit = {},
         onComplete: (BabyProduct?) -> Unit
     ) {
+        val singleAttachment = ScanPhotoAttachment(
+            highResBase64 = base64Image,
+            thumbBase64 = thumbnailBase64,
+            detectedBarcode = detectedBarcode,
+            role = if (!detectedBarcode.isNullOrBlank()) ScanPhotoRole.BARCODE else ScanPhotoRole.FULL_PRODUCT
+        )
+        analyzeMultiplePhotos(
+            attachments = listOf(singleAttachment),
+            apiKey = apiKey,
+            onError = onError,
+            onComplete = { product, _ -> onComplete(product) }
+        )
+    }
+
+    /**
+     * Analiza de 1 a 5 fotografías en conjunto con Gemini multimodal y prioriza como portada:
+     * 1) Foto oficial de Farmatodo Venezuela
+     * 2) Foto oficial de OpenBeautyFacts / OpenFoodFacts
+     * 3) Búsqueda de catálogo filtrada (sin imágenes de códigos de barras)
+     * 4) Foto del artículo completo elegida por usuario o Gemini (nunca código de barras si hay otra).
+     */
+    fun analyzeMultiplePhotos(
+        attachments: List<ScanPhotoAttachment>,
+        apiKey: String,
+        onError: (String) -> Unit = {},
+        onComplete: (BabyProduct?, Boolean) -> Unit
+    ) {
+        if (attachments.isEmpty()) {
+            onError("Agrega al menos una fotografía para analizar.")
+            onComplete(null, false)
+            return
+        }
+
         viewModelScope.launch {
             _isAnalyzingPhoto.value = true
-            val cleanBarcode = detectedBarcode?.trim().orEmpty()
+            val cleanBarcode = attachments
+                .firstNotNullOfOrNull { it.detectedBarcode?.trim()?.takeIf { c -> c.isNotBlank() } }
+                .orEmpty()
 
-            // Ejecutar en paralelo Gemini multimodal + búsqueda híbrida por código de barras (Farmatodo + OpenBeautyFacts)
+            val imageParts = attachments.map {
+                GeminiImagePart(
+                    base64 = it.highResBase64,
+                    roleLabel = it.role.label
+                )
+            }
+            val initialFallbackThumb = selectBestUserCover(attachments, -1)?.thumbBase64.orEmpty()
+
+            // Ejecutar en paralelo Gemini multi-foto + búsqueda por código de barras (Farmatodo + OpenBeautyFacts)
             val geminiDeferred = async {
-                geminiClient.extractProductFromImage(
-                    base64Image = base64Image,
-                    thumbnailBase64 = thumbnailBase64,
+                geminiClient.extractProductFromImages(
+                    images = imageParts,
+                    fallbackThumbnailBase64 = initialFallbackThumb,
                     apiKey = apiKey,
                     detectedBarcode = cleanBarcode
                 )
@@ -194,43 +265,60 @@ class InventoryViewModel(
             }
 
             val result = geminiDeferred.await()
-            val farmatodoHit = farmatodoDeferred.await()
+            var farmatodoHit = farmatodoDeferred.await()
             val obfHit = obfDeferred.await()
 
             if (result.isSuccess) {
-                var extracted = result.getOrNull()?.copy(registeredBy = _activeUser.value)
-                if (extracted != null) {
-                    val finalBarcode = cleanBarcode.ifBlank { extracted.barcode }
-                    val resolvedVariant = BarcodeHelper.resolveCountryVariant(finalBarcode, extracted.manufacturedIn)
-                    extracted = extracted.copy(
-                        barcode = finalBarcode,
-                        countryVariant = resolvedVariant,
-                        ingredients = extracted.ingredients.ifBlank { obfHit?.ingredients.orEmpty() },
-                        brand = extracted.brand.ifBlank { farmatodoHit?.brand.orEmpty().ifBlank { obfHit?.brand.orEmpty() } }
-                    )
+                val multiResult = result.getOrThrow()
+                var extracted = multiResult.product.copy(registeredBy = _activeUser.value)
+                val finalBarcode = cleanBarcode.ifBlank { extracted.barcode }
+                val resolvedVariant = BarcodeHelper.resolveCountryVariant(finalBarcode, extracted.manufacturedIn)
+                extracted = extracted.copy(
+                    barcode = finalBarcode,
+                    countryVariant = resolvedVariant,
+                    ingredients = extracted.ingredients.ifBlank { obfHit?.ingredients.orEmpty() },
+                    brand = extracted.brand.ifBlank { farmatodoHit?.brand.orEmpty().ifBlank { obfHit?.brand.orEmpty() } }
+                )
 
-                    // Buscar imagen de catálogo limpia (fondo blanco e-commerce) en internet
-                    val catalogThumb = CatalogImageFetcher.fetchCleanCatalogThumbnail(
-                        name = extracted.name,
-                        brand = extracted.brand,
-                        model = extracted.model,
-                        category = extracted.category.displayName
-                    ) ?: farmatodoHit?.mediaImageUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                        CatalogImageFetcher.downloadAndProcessThumbnail(url, maxDimension = 300)
-                    } ?: obfHit?.imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                        CatalogImageFetcher.downloadAndProcessThumbnail(url, maxDimension = 300)
-                    }
-
-                    extracted = extracted.copy(
-                        photoBase64 = catalogThumb ?: thumbnailBase64,
-                        rawPhotoBase64 = thumbnailBase64
-                    )
+                // Si no hubo hit por barcode en Farmatodo, intentar por nombre + marca para obtener portada oficial limpia
+                if (farmatodoHit == null && (extracted.name.isNotBlank() || extracted.brand.isNotBlank())) {
+                    farmatodoHit = runCatching {
+                        farmatodoApiClient.lookupBenchmark(
+                            barcode = finalBarcode,
+                            productName = extracted.name,
+                            brand = extracted.brand,
+                            bcvRate = 1.0
+                        )
+                    }.getOrNull()
                 }
+
+                // Orden estricto de portada: Farmatodo -> OpenBeautyFacts -> Bing filtrado
+                val catalogThumb = farmatodoHit?.mediaImageUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    CatalogImageFetcher.downloadAndProcessThumbnail(url, maxDimension = 300)
+                } ?: obfHit?.imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    CatalogImageFetcher.downloadAndProcessThumbnail(url, maxDimension = 300)
+                } ?: CatalogImageFetcher.fetchCleanCatalogThumbnail(
+                    name = extracted.name,
+                    brand = extracted.brand,
+                    model = extracted.model,
+                    category = extracted.category.displayName,
+                    searchHint = multiResult.catalogSearchQuery
+                )
+
+                val bestUserCover = selectBestUserCover(attachments, multiResult.bestCoverPhotoIndex)?.thumbBase64.orEmpty()
+                extracted = extracted.copy(
+                    photoBase64 = catalogThumb ?: bestUserCover,
+                    rawPhotoBase64 = bestUserCover
+                )
+
+                val needsBetterCover = catalogThumb == null &&
+                    (multiResult.onlyBarcodeOrLabel || attachments.all { it.role == ScanPhotoRole.BARCODE })
+
                 _isAnalyzingPhoto.value = false
-                onComplete(extracted)
+                onComplete(extracted, needsBetterCover)
             } else {
                 val errMsg = result.exceptionOrNull()?.message
-                    ?: "No se pudo conectar con Gemini para analizar la foto."
+                    ?: "No se pudo conectar con Gemini para analizar las fotos."
                 // Fallback híbrido: si Gemini falló pero tenemos código de barras encontrado en Farmatodo/OpenBeautyFacts, prellenar ficha
                 if (farmatodoHit != null || obfHit != null) {
                     val fallbackName = farmatodoHit?.name?.ifBlank { obfHit?.name.orEmpty() } ?: obfHit?.name.orEmpty()
@@ -256,8 +344,8 @@ class InventoryViewModel(
                         quantityTarget = 1,
                         status = ProductStatus.PURCHASED,
                         ingredients = obfHit?.ingredients.orEmpty(),
-                        photoBase64 = fallbackThumb ?: thumbnailBase64,
-                        rawPhotoBase64 = thumbnailBase64,
+                        photoBase64 = fallbackThumb ?: initialFallbackThumb,
+                        rawPhotoBase64 = initialFallbackThumb,
                         barcode = cleanBarcode,
                         countryVariant = BarcodeHelper.resolveCountryVariant(cleanBarcode, ""),
                         registeredBy = _activeUser.value,
@@ -265,13 +353,43 @@ class InventoryViewModel(
                     )
                     _isAnalyzingPhoto.value = false
                     onError("Gemini no respondió ($errMsg). Se prellenó con $sourceLabel.")
-                    onComplete(fallbackProduct)
+                    onComplete(fallbackProduct, fallbackThumb == null && attachments.all { it.role == ScanPhotoRole.BARCODE })
                 } else {
                     _isAnalyzingPhoto.value = false
                     onError(errMsg)
-                    onComplete(null)
+                    onComplete(null, false)
                 }
             }
+        }
+    }
+
+    /**
+     * Busca portadas oficiales combinando Farmatodo Venezuela primero y luego Bing Images filtrado.
+     */
+    fun searchCatalogThumbnailsWithFarmatodo(
+        query: String,
+        barcode: String = "",
+        limit: Int = 5,
+        onResult: (List<String>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val collected = mutableListOf<String>()
+            val ftHit = runCatching {
+                farmatodoApiClient.lookupBenchmark(
+                    barcode = barcode,
+                    productName = query,
+                    brand = "",
+                    bcvRate = 1.0
+                )
+            }.getOrNull()
+            if (!ftHit?.mediaImageUrl.isNullOrBlank()) {
+                CatalogImageFetcher.downloadAndProcessThumbnail(ftHit.mediaImageUrl, maxDimension = 300)?.let {
+                    collected.add(it)
+                }
+            }
+            val webThumbs = CatalogImageFetcher.searchMultipleThumbnails(query, limit = (limit - collected.size).coerceAtLeast(1))
+            webThumbs.forEach { if (it !in collected) collected.add(it) }
+            onResult(collected)
         }
     }
 
@@ -380,6 +498,30 @@ class InventoryViewModel(
     }
 
     companion object {
+        /**
+         * Elige la mejor foto del usuario para portada evitando seleccionar un código de barras
+         * siempre que exista una foto del artículo completo o de etiqueta frontal.
+         */
+        fun selectBestUserCover(
+            attachments: List<ScanPhotoAttachment>,
+            geminiBestIndex: Int = -1
+        ): ScanPhotoAttachment? {
+            if (attachments.isEmpty()) return null
+            val hasNonBarcode = attachments.any { it.role != ScanPhotoRole.BARCODE }
+            val preferred = attachments.firstOrNull {
+                it.isPreferredCover && (!hasNonBarcode || it.role != ScanPhotoRole.BARCODE)
+            }
+            if (preferred != null) return preferred
+
+            if (geminiBestIndex in attachments.indices && attachments[geminiBestIndex].role != ScanPhotoRole.BARCODE) {
+                return attachments[geminiBestIndex]
+            }
+
+            return attachments.firstOrNull { it.role == ScanPhotoRole.FULL_PRODUCT }
+                ?: attachments.firstOrNull { it.role != ScanPhotoRole.BARCODE }
+                ?: attachments.firstOrNull()
+        }
+
         /**
          * Detecta un duplicado existente comparando primero código de barras exacto
          * y luego coincidencia normalizada de marca + nombre + talla.

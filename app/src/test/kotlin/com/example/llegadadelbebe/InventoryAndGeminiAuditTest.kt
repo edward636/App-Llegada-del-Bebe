@@ -13,6 +13,8 @@ import com.example.llegadadelbebe.domain.usecase.EvaluateConsumablesUseCase
 import com.example.llegadadelbebe.domain.usecase.EvaluateGrowthReadinessUseCase
 import com.example.llegadadelbebe.domain.usecase.OmniPregnancyContextUseCase
 import com.example.llegadadelbebe.presentation.inventory.InventoryViewModel
+import com.example.llegadadelbebe.presentation.inventory.ScanPhotoAttachment
+import com.example.llegadadelbebe.presentation.inventory.ScanPhotoRole
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -322,5 +324,57 @@ class InventoryAndGeminiAuditTest {
 
         val stage912 = stages[4]
         assertEquals(3, stage912.inventoryItems.first { it.id == "inv_912_clothes_912" }.currentInInventory)
+    }
+
+    @Test
+    fun testSelectBestUserCover_PrefersFullProductOverBarcode() {
+        val barcodePhoto = ScanPhotoAttachment(
+            id = "p_bar",
+            highResBase64 = "b",
+            thumbBase64 = "tb",
+            detectedBarcode = "7591234567890",
+            role = ScanPhotoRole.BARCODE,
+            isPreferredCover = true // Aunque esté marcada, existe FULL_PRODUCT
+        )
+        val ingredientsPhoto = ScanPhotoAttachment(
+            id = "p_ing",
+            highResBase64 = "i",
+            thumbBase64 = "ti",
+            role = ScanPhotoRole.INGREDIENTS
+        )
+        val fullPhoto = ScanPhotoAttachment(
+            id = "p_full",
+            highResBase64 = "f",
+            thumbBase64 = "tf",
+            role = ScanPhotoRole.FULL_PRODUCT
+        )
+
+        val chosen = InventoryViewModel.selectBestUserCover(
+            attachments = listOf(barcodePhoto, ingredientsPhoto, fullPhoto),
+            geminiBestIndex = 0
+        )
+        assertEquals("p_full", chosen?.id)
+
+        val chosenByGemini = InventoryViewModel.selectBestUserCover(
+            attachments = listOf(barcodePhoto, ingredientsPhoto),
+            geminiBestIndex = 1
+        )
+        assertEquals("p_ing", chosenByGemini?.id)
+    }
+
+    @Test
+    fun testCatalogImageFetcher_RejectsBarcodeAndQrUrls() {
+        assertFalse(CatalogImageFetcher.isValidImageUrl("https://example.com/barcode_759123.png"))
+        assertFalse(CatalogImageFetcher.isValidImageUrl("https://example.com/ean-13/sample.jpg"))
+        assertFalse(CatalogImageFetcher.isValidImageUrl("https://example.com/qrcode-item.webp"))
+        assertTrue(CatalogImageFetcher.isValidImageUrl("https://cdn.farmatodo.com/product/pampers-rn.jpg"))
+    }
+
+    @Test
+    fun testSecureConfig_EncryptDecryptRoundTripForFamilySync() {
+        val sampleKey = "AIzaSyFakeTestKeyForRoundTripCheck_12345"
+        val encrypted = SecureConfig.encrypt(sampleKey)
+        assertTrue(encrypted.isNotBlank())
+        assertEquals(sampleKey, SecureConfig.decrypt(encrypted, ""))
     }
 }

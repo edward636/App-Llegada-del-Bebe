@@ -35,6 +35,7 @@ class GoogleSheetsService {
         const val SYS_RADAR_QUOTES = "SYS_RADAR_QUOTES"
         const val SYS_KNOWN_STORES = "SYS_KNOWN_STORES"
         const val SYS_HOSPITAL_BAG = "SYS_HOSPITAL_BAG"
+        const val SYS_FAMILY_AI_CONFIG = "SYS_FAMILY_AI_CONFIG"
 
         // Caché compartida en memoria de registros SYS_* extraídos durante fetchInventory o getRecord
         private val cachedSystemRecords = java.util.concurrent.ConcurrentHashMap<String, SystemRecordData>()

@@ -64,6 +64,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.llegadadelbebe.core.util.BarcodeHelper
 import com.example.llegadadelbebe.data.remote.CatalogImageFetcher
+import com.example.llegadadelbebe.data.remote.FarmatodoApiClient
 import com.example.llegadadelbebe.domain.model.BabyProduct
 import com.example.llegadadelbebe.domain.model.ProductCategory
 import com.example.llegadadelbebe.domain.model.ProductSafetyLevel
@@ -76,14 +77,18 @@ import kotlinx.coroutines.launch
 fun ConfirmGeminiProductDialog(
     initialProduct: BabyProduct,
     duplicateProduct: BabyProduct? = null,
+    suggestCoverImprovement: Boolean = false,
     onMergeWithDuplicate: ((BabyProduct, Int, BabyProduct) -> Unit)? = null,
     onDismiss: () -> Unit,
     onScanBackPhoto: ((BabyProduct) -> Unit)? = null,
     onScanBarcode: (() -> Unit)? = null,
+    onPickCoverFromCamera: ((BabyProduct) -> Unit)? = null,
+    onPickCoverFromGallery: ((BabyProduct) -> Unit)? = null,
     onConfirm: (BabyProduct) -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
     val maternal = LocalMaternalColors.current
+    val farmatodoClient = remember { FarmatodoApiClient() }
 
     var name by remember(initialProduct.id) { mutableStateOf(initialProduct.name) }
     var brand by remember(initialProduct.id) { mutableStateOf(initialProduct.brand) }
@@ -115,11 +120,11 @@ fun ConfirmGeminiProductDialog(
     }
 
     // Manejo de imagen limpia de catálogo vs foto de cámara
-    var currentPhotoBase64 by remember(initialProduct.id) { mutableStateOf(initialProduct.photoBase64) }
-    val rawCameraPhotoBase64 = remember(initialProduct.id) {
+    var currentPhotoBase64 by remember(initialProduct.id, initialProduct.photoBase64) { mutableStateOf(initialProduct.photoBase64) }
+    val rawCameraPhotoBase64 = remember(initialProduct.id, initialProduct.rawPhotoBase64) {
         initialProduct.rawPhotoBase64.ifBlank { initialProduct.photoBase64 }
     }
-    var catalogPhotoBase64 by remember(initialProduct.id) {
+    var catalogPhotoBase64 by remember(initialProduct.id, initialProduct.photoBase64) {
         mutableStateOf(
             if (initialProduct.photoBase64 != initialProduct.rawPhotoBase64 && initialProduct.photoBase64.isNotBlank()) {
                 initialProduct.photoBase64
@@ -127,7 +132,7 @@ fun ConfirmGeminiProductDialog(
         )
     }
 
-    var showSearchCandidates by remember { mutableStateOf(false) }
+    var showSearchCandidates by remember(initialProduct.id, suggestCoverImprovement) { mutableStateOf(suggestCoverImprovement) }
     var customSearchQuery by remember(name, brand, model) {
         mutableStateOf(
             listOf(brand, name, model).filter { it.isNotBlank() }.joinToString(" ")
@@ -314,9 +319,28 @@ fun ConfirmGeminiProductDialog(
                     )
                 }
 
-                // 2. Selector de Imagen: Alternar entre Catálogo Limpio, Foto de Cámara o Buscar Más
+                // 2. Selector de Imagen: Alternar entre Catálogo Limpio, Foto de Cámara o Mejorar Portada
+                if (suggestCoverImprovement) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = maternal.warningBg,
+                        border = BorderStroke(1.dp, maternal.warningBorder)
+                    ) {
+                        Text(
+                            text = "💡 Solo se detectó código de barras o etiqueta. Busca la portada oficial en Farmatodo/catálogo o toma una foto del artículo completo.",
+                            modifier = Modifier.padding(10.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = maternal.warningText,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -348,9 +372,29 @@ fun ConfirmGeminiProductDialog(
                     ) {
                         Text(if (showSearchCandidates) "✕ Ocultar" else "🔍 Buscar otra", fontSize = 11.sp)
                     }
+
+                    if (onPickCoverFromCamera != null) {
+                        OutlinedButton(
+                            onClick = { onPickCoverFromCamera(buildCurrentSnapshot()) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = ButtonDefaults.TextButtonContentPadding
+                        ) {
+                            Text("📷 Portada", fontSize = 11.sp)
+                        }
+                    }
+
+                    if (onPickCoverFromGallery != null) {
+                        OutlinedButton(
+                            onClick = { onPickCoverFromGallery(buildCurrentSnapshot()) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = ButtonDefaults.TextButtonContentPadding
+                        ) {
+                            Text("🖼️ Galería", fontSize = 11.sp)
+                        }
+                    }
                 }
 
-                // Sub-sección: Búsqueda manual de imagen de catálogo si desea cambiarla
+                // Sub-sección: Búsqueda manual de imagen de catálogo (Farmatodo Venezuela primero + Bing filtrado)
                 if (showSearchCandidates) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -359,7 +403,7 @@ fun ConfirmGeminiProductDialog(
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "Buscar otra imagen de catálogo en internet:",
+                                text = "Buscar otra imagen de catálogo (Farmatodo + Web):",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold
                             )
@@ -381,11 +425,26 @@ fun ConfirmGeminiProductDialog(
                                         if (customSearchQuery.isNotBlank() && !isSearchingMoreImages) {
                                             isSearchingMoreImages = true
                                             coroutineScope.launch {
-                                                val found = CatalogImageFetcher.searchMultipleThumbnails(
+                                                val collected = mutableListOf<String>()
+                                                val ftHit = runCatching {
+                                                    farmatodoClient.lookupBenchmark(
+                                                        barcode = barcode,
+                                                        productName = customSearchQuery,
+                                                        brand = "",
+                                                        bcvRate = 1.0
+                                                    )
+                                                }.getOrNull()
+                                                if (!ftHit?.mediaImageUrl.isNullOrBlank()) {
+                                                    CatalogImageFetcher.downloadAndProcessThumbnail(ftHit.mediaImageUrl, maxDimension = 300)?.let {
+                                                        collected.add(it)
+                                                    }
+                                                }
+                                                val webFound = CatalogImageFetcher.searchMultipleThumbnails(
                                                     query = customSearchQuery,
-                                                    limit = 4
+                                                    limit = (5 - collected.size).coerceAtLeast(1)
                                                 )
-                                                searchCandidates = found
+                                                webFound.forEach { if (it !in collected) collected.add(it) }
+                                                searchCandidates = collected
                                                 isSearchingMoreImages = false
                                             }
                                         }

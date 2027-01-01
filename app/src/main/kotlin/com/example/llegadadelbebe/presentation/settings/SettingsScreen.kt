@@ -420,7 +420,7 @@ fun SettingsScreen(
                     }
 
                     Text(
-                        text = "Privacidad y uso responsable: la clave se guarda únicamente en este teléfono (nunca se sube a GitHub). Las sugerencias de IA son educativas y no sustituyen la consulta con el pediatra u obstetra.",
+                        text = "Privacidad y uso responsable: la clave nunca se sube a GitHub. Al guardarla aquí, se sincroniza cifrada en tu hoja privada de Google Sheets para que Britney la reciba automáticamente sin configurar nada. Las sugerencias de IA son educativas y no sustituyen la consulta con el pediatra u obstetra.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                         lineHeight = 15.sp

@@ -65,7 +65,9 @@ import com.example.llegadadelbebe.core.storage.LocalPreferences
 import com.example.llegadadelbebe.core.update.OtaInstallOutcome
 import com.example.llegadadelbebe.core.update.OtaUpdateManager
 import com.example.llegadadelbebe.core.update.UpdateInfo
+import com.example.llegadadelbebe.data.remote.GoogleSheetsService
 import com.example.llegadadelbebe.data.repository.BabyInventoryRepository
+import org.json.JSONObject
 import com.example.llegadadelbebe.presentation.consumables.ConsumablesAuditScreen
 import com.example.llegadadelbebe.presentation.consumables.ConsumablesAuditViewModel
 import com.example.llegadadelbebe.presentation.home.HomeScreen
@@ -104,7 +106,57 @@ fun MainNavigation(
     var activeUserState by remember { mutableStateOf(localPreferences.getActiveUser()) }
 
     val googleSheetUrlState = remember { SecureConfig.getGoogleSheetUrl() }
+    val familyConfigSheets = remember { GoogleSheetsService() }
     var geminiApiKeyState by remember { mutableStateOf(SecureConfig.resolveGeminiApiKey(localPreferences)) }
+
+    suspend fun pushFamilyGeminiKeyToCloud(plainKey: String, updatedAt: Long = System.currentTimeMillis()) {
+        val clean = plainKey.trim()
+        if (clean.isBlank() || googleSheetUrlState.isBlank()) return
+        val payloadObj = JSONObject().apply {
+            put("encKey", SecureConfig.encrypt(clean))
+            put("updatedAt", updatedAt)
+            put("updatedBy", activeUserState)
+        }
+        familyConfigSheets.saveSystemRecord(
+            webAppUrl = googleSheetUrlState,
+            systemId = GoogleSheetsService.SYS_FAMILY_AI_CONFIG,
+            name = "Configuración Gemini Familiar",
+            jsonPayload = payloadObj.toString()
+        )
+    }
+
+    suspend fun syncFamilyGeminiKeyWithCloud() {
+        if (googleSheetUrlState.isBlank()) return
+        val localKey = localPreferences.getCustomGeminiApiKey()
+        val localUpdatedAt = localPreferences.getCustomGeminiApiKeyUpdatedAt()
+        val remoteResult = familyConfigSheets.fetchSystemRecordWithMeta(
+            webAppUrl = googleSheetUrlState,
+            systemId = GoogleSheetsService.SYS_FAMILY_AI_CONFIG
+        )
+        if (remoteResult.isSuccess) {
+            val remote = remoteResult.getOrNull()
+            val payload = remote?.payload
+            if (!payload.isNullOrBlank()) {
+                runCatching {
+                    val obj = JSONObject(payload)
+                    val encKey = obj.optString("encKey", "")
+                    val remoteUpdatedAt = obj.optLong("updatedAt", remote.updatedAt)
+                    if (encKey.isNotBlank()) {
+                        val decrypted = SecureConfig.decrypt(encKey, "").trim()
+                        if (decrypted.isNotBlank() && (localKey.isBlank() || remoteUpdatedAt > localUpdatedAt)) {
+                            localPreferences.saveCustomGeminiApiKeyWithTimestamp(decrypted, remoteUpdatedAt)
+                            geminiApiKeyState = decrypted
+                        } else if (localKey.isNotBlank() && localUpdatedAt > remoteUpdatedAt) {
+                            pushFamilyGeminiKeyToCloud(localKey, localUpdatedAt)
+                        }
+                    }
+                }
+            } else if (localKey.isNotBlank()) {
+                // Auto-publicar la clave local de Edward una vez para que Britney la reciba sin configurar nada
+                pushFamilyGeminiKeyToCloud(localKey, if (localUpdatedAt > 0L) localUpdatedAt else System.currentTimeMillis())
+            }
+        }
+    }
 
     // Estado de actualización OTA
     var pendingUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
@@ -157,6 +209,7 @@ fun MainNavigation(
         }
 
         sharedRepository.initializeSheetUrl(googleSheetUrlState)
+        syncFamilyGeminiKeyWithCloud()
 
         val updateResult = OtaUpdateManager.checkForUpdate(
             context = context,
@@ -227,6 +280,7 @@ fun MainNavigation(
                 radarViewModel.syncQuotesWithCloud(googleSheetUrlState)
                 radarViewModel.syncStoresWithCloud(googleSheetUrlState)
                 consumablesViewModel.syncHospitalBagWithCloud(googleSheetUrlState)
+                coroutineScope.launch { syncFamilyGeminiKeyWithCloud() }
                 homeViewModel.refreshSnapshot()
             }
         }
@@ -357,8 +411,12 @@ fun MainNavigation(
                             currentThemeMode = currentThemeMode,
                             currentGeminiApiKey = localPreferences.getCustomGeminiApiKey(),
                             onGeminiApiKeySaved = { newKey ->
-                                localPreferences.saveCustomGeminiApiKey(newKey)
+                                val now = System.currentTimeMillis()
+                                localPreferences.saveCustomGeminiApiKeyWithTimestamp(newKey, now)
                                 geminiApiKeyState = SecureConfig.resolveGeminiApiKey(localPreferences)
+                                if (newKey.isNotBlank()) {
+                                    coroutineScope.launch { pushFamilyGeminiKeyToCloud(newKey, now) }
+                                }
                             },
                             onThemeModeChanged = onThemeModeChanged,
                             onSaveBabySettings = { newName, newLmp, newUser ->

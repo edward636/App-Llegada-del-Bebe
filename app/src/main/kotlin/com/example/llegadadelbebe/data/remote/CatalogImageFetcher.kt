@@ -44,12 +44,13 @@ object CatalogImageFetcher {
         name: String,
         brand: String = "",
         model: String = "",
-        category: String = ""
+        category: String = "",
+        searchHint: String = ""
     ): String? = withContext(Dispatchers.IO) {
-        val query = buildCleanQuery(name, brand, model)
+        val query = buildCleanQuery(name, brand, model, searchHint)
         if (query.isBlank()) return@withContext null
 
-        val imageUrls = searchCatalogImageUrls(query, maxResults = 3)
+        val imageUrls = searchCatalogImageUrls(query, maxResults = 4)
         for (imgUrl in imageUrls) {
             val thumb = downloadAndProcessThumbnail(imgUrl, maxDimension = 300)
             if (thumb != null) {
@@ -60,7 +61,7 @@ object CatalogImageFetcher {
         // Respaldo secundario: Si no encontró con Bing, intentar con Open Beauty Facts
         if (brand.isNotBlank() || name.isNotBlank()) {
             val obfUrl = searchOpenBeautyFacts(brand.ifBlank { name })
-            if (obfUrl != null) {
+            if (obfUrl != null && isValidImageUrl(obfUrl)) {
                 val thumb = downloadAndProcessThumbnail(obfUrl, maxDimension = 300)
                 if (thumb != null) return@withContext thumb
             }
@@ -345,9 +346,12 @@ object CatalogImageFetcher {
         }
     }
 
-    private fun isValidImageUrl(url: String): Boolean {
+    internal fun isValidImageUrl(url: String): Boolean {
         val lower = url.lowercase()
+        val blockedTokens = listOf("barcode", "codebar", "ean13", "ean-13", "upc-", "qrcode", "qr-code")
+        val hasImageFormat = lower.contains(".jpg") || lower.contains(".jpeg") || lower.contains(".png") || lower.contains(".webp") || lower.contains("image")
         return (lower.startsWith("http://") || lower.startsWith("https://")) &&
-                (lower.contains(".jpg") || lower.contains(".jpeg") || lower.contains(".png") || lower.contains(".webp") || lower.contains("image"))
+            hasImageFormat &&
+            blockedTokens.none { lower.contains(it) }
     }
 }

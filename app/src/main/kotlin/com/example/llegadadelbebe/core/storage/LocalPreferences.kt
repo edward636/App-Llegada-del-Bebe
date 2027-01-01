@@ -751,8 +751,19 @@ class LocalPreferences(context: Context) {
         return prefs.getString(KEY_CUSTOM_GEMINI_API_KEY, "")?.trim() ?: ""
     }
 
+    fun getCustomGeminiApiKeyUpdatedAt(): Long {
+        return prefs.getLong(KEY_CUSTOM_GEMINI_API_KEY_UPDATED_AT, 0L)
+    }
+
     fun saveCustomGeminiApiKey(apiKey: String) {
-        prefs.edit().putString(KEY_CUSTOM_GEMINI_API_KEY, apiKey.trim()).apply()
+        saveCustomGeminiApiKeyWithTimestamp(apiKey, System.currentTimeMillis())
+    }
+
+    fun saveCustomGeminiApiKeyWithTimestamp(apiKey: String, updatedAt: Long) {
+        prefs.edit()
+            .putString(KEY_CUSTOM_GEMINI_API_KEY, apiKey.trim())
+            .putLong(KEY_CUSTOM_GEMINI_API_KEY_UPDATED_AT, updatedAt)
+            .apply()
     }
 
     fun getCareChecklistCheckedIds(): Set<String> {
@@ -842,6 +853,7 @@ class LocalPreferences(context: Context) {
         private const val KEY_MED_ATTEMPT_PREFIX = "med_attempt_"
         private const val KEY_THEME_MODE = "app_theme_mode"
         private const val KEY_CUSTOM_GEMINI_API_KEY = "custom_gemini_api_key"
+        private const val KEY_CUSTOM_GEMINI_API_KEY_UPDATED_AT = "custom_gemini_api_key_updated_at"
         private const val KEY_CARE_CHECKLIST_CHECKED = "growth_care_checklist_checked_v1"
     }
 }

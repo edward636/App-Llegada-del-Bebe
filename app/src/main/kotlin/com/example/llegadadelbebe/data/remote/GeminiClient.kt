@@ -114,9 +114,8 @@ class GeminiClient {
     }
 
     /**
-     * Extrae información estructurada completa de un producto de bebé a partir de una foto en Base64.
-     * Captura nombre, marca, modelo, ingredientes, riesgos/alérgenos, nivel de seguridad,
-     * lugar de fabricación, vencimiento, paquetes, unidades, código de barras y compatibilidad para Venezuela.
+     * Extrae información estructurada completa de un producto de bebé a partir de UNA foto en Base64.
+     * Delega a [extractProductFromImages] para compartir el mismo prompt y mejoras.
      */
     suspend fun extractProductFromImage(
         base64Image: String,
@@ -124,16 +123,46 @@ class GeminiClient {
         mimeType: String = "image/jpeg",
         apiKey: String,
         detectedBarcode: String = ""
-    ): Result<BabyProduct> = withContext(Dispatchers.IO) {
+    ): Result<BabyProduct> {
+        return extractProductFromImages(
+            images = listOf(GeminiImagePart(base64 = base64Image, roleLabel = "Foto principal", mimeType = mimeType)),
+            fallbackThumbnailBase64 = thumbnailBase64,
+            apiKey = apiKey,
+            detectedBarcode = detectedBarcode
+        ).map { it.product }
+    }
+
+    /**
+     * Extrae información estructurada completa analizando MÚLTIPLES fotografías en una sola llamada
+     * (artículo completo, ingredientes, etiqueta, vencimiento, código de barras).
+     * Permite a Gemini combinar todo el contexto e indicar qué foto sirve mejor como portada.
+     */
+    suspend fun extractProductFromImages(
+        images: List<GeminiImagePart>,
+        fallbackThumbnailBase64: String = "",
+        apiKey: String,
+        detectedBarcode: String = ""
+    ): Result<MultiPhotoProductResult> = withContext(Dispatchers.IO) {
+        if (images.isEmpty()) {
+            return@withContext Result.failure(
+                GeminiApiException(GeminiErrorType.PARSE_ERROR, "Agrega al menos una fotografía para analizar.")
+            )
+        }
         try {
             val barcodeHint = if (detectedBarcode.isNotBlank()) {
                 "\n- PISTA DE CÓDIGO DE BARRAS LEÍDO POR ESCÁNER (ML Kit): \"$detectedBarcode\". Úsalo como verdad prioritaria en \"codigo_barra\" y para identificar la variante exacta (759 = Venezuela)."
             } else ""
 
+            val multiPhotoNote = if (images.size > 1) {
+                "\n- ANÁLISIS MULTI-FOTO (${images.size} imágenes): Combina la información de TODAS las fotografías enviadas (portada frontal, tabla de ingredientes, fecha de vencimiento, código de barras, talla o etiquetas). Identifica cuál índice (0 a ${images.lastIndex}) muestra mejor el ARTÍCULO COMPLETO de frente para portada."
+            } else {
+                "\n- ANALIZA si esta única foto (índice 0) muestra el artículo completo de frente o si es únicamente un código de barras / recorte de etiqueta."
+            }
+
             val promptText = """
                 Eres un asistente educativo de puericultura y organización familiar acompañando a Edward (Papá) y Britney (Mamá) en Venezuela ante la llegada de su hijo Ethan Eduardo.
                 NO eres médico ni emites diagnósticos clínicos ni recetas: ofrece únicamente información orientativa de etiquetas y organización del hogar (recalca validar dudas de salud con su pediatra).
-                Analiza con máxima precisión la fotografía del producto o su empaque (pañales, ropita, toallitas, champús, colonias, cortauñas, termómetro, cremas, teteros/biberones, etc.).$barcodeHint
+                Analiza con máxima precisión las fotografías del producto o su empaque (pañales, ropita, toallitas, champús, colonias, cortauñas, termómetro, cremas, teteros/biberones, etc.).$barcodeHint$multiPhotoNote
 
                 Pautas específicas:
                 - REGLA DE ORO DE VERACIDAD (CERO ALUCINACIÓN): NUNCA inventes o supongas ingredientes, lote, unidades o fecha de vencimiento que no estén 100% legibles en la imagen. Si un producto químico/cosmético/tópico (jabón, champú, crema, pomada, toallita, colonia, medicina, fórmula) no muestra los ingredientes o la fecha de caducidad en esta cara frontal, deja "ingredientes_materiales": "", marca "informacion_incompleta": true, y en "que_falta" redacta: "Falta fotografiar el reverso o lateral del empaque para leer la tabla de ingredientes (en inglés o español) y la fecha de caducidad con exactitud."
@@ -174,8 +203,11 @@ class GeminiClient {
                 17. "requiere_ingredientes_quimicos": true si es cosmético/higiene/medicina/fórmula con ingredientes químicos; false si es accesorio físico o textil.
                 18. "informacion_incompleta": true o false.
                 19. "que_falta": Explicación si falta foto de reverso/ingredientes, o "".
-                20. "opinion_consejo": Consejo cariñoso y clínico para Edward y Britney sobre su uso óptimo con Ethan Eduardo.
+                20. "opinion_consejo": Consejo cariñoso y educativo para Edward y Britney sobre su uso óptimo con Ethan Eduardo.
                 21. "detalles": Breve nota útil adicional o "".
+                22. "indice_mejor_foto_portada": Entero base-0 (0..${images.lastIndex}) de la foto que mejor muestra el ARTÍCULO COMPLETO de frente. JAMÁS elijas una foto que sea solo un código de barras o un recorte de ingredientes/texto. Si ninguna muestra el artículo completo, devuelve -1.
+                23. "es_solo_codigo_o_etiqueta": true si las fotos solo muestran un código de barras o recortes de etiqueta y falta la foto frontal del producto; false si alguna foto muestra el producto completo.
+                24. "busqueda_catalogo": Consulta corta y limpia para buscar la foto oficial del producto completo en internet (ej: "Huggies Natural Care Recién Nacido").
             """.trimIndent()
 
             val requestBody = JSONObject().apply {
@@ -183,12 +215,15 @@ class GeminiClient {
                     put(JSONObject().apply {
                         val parts = JSONArray().apply {
                             put(JSONObject().put("text", promptText))
-                            put(JSONObject().apply {
-                                put("inline_data", JSONObject().apply {
-                                    put("mime_type", mimeType)
-                                    put("data", base64Image)
+                            images.forEachIndexed { idx, img ->
+                                put(JSONObject().put("text", "[Foto ${idx + 1} (índice $idx) — ${img.roleLabel}]"))
+                                put(JSONObject().apply {
+                                    put("inline_data", JSONObject().apply {
+                                        put("mime_type", img.mimeType)
+                                        put("data", img.base64)
+                                    })
                                 })
-                            })
+                            }
                         }
                         put("parts", parts)
                     })
@@ -251,8 +286,8 @@ class GeminiClient {
                 safetyLevel = resolvedSafety,
                 manufacturedIn = productJson.optString("fabricado_en", productJson.optString("manufacturedIn", "")),
                 expirationDate = productJson.optString("fecha_vencimiento", productJson.optString("expirationDate", "N/A")),
-                photoBase64 = thumbnailBase64,
-                rawPhotoBase64 = thumbnailBase64,
+                photoBase64 = fallbackThumbnailBase64,
+                rawPhotoBase64 = fallbackThumbnailBase64,
                 barcode = productJson.optString("codigo_barra", "").ifBlank { detectedBarcode },
                 countryVariant = productJson.optString("variante_pais", ""),
                 usefulUntilAge = productJson.optString("edad_util", ""),
@@ -262,7 +297,18 @@ class GeminiClient {
                 requiresChemicalIngredients = requiresChemical
             )
 
-            Result.success(product)
+            val bestCoverIndex = productJson.optInt("indice_mejor_foto_portada", -1)
+            val onlyBarcodeOrLabel = productJson.optBoolean("es_solo_codigo_o_etiqueta", bestCoverIndex < 0)
+            val catalogSearchQuery = productJson.optString("busqueda_catalogo", "").trim()
+
+            Result.success(
+                MultiPhotoProductResult(
+                    product = product,
+                    bestCoverPhotoIndex = if (bestCoverIndex in images.indices) bestCoverIndex else -1,
+                    onlyBarcodeOrLabel = onlyBarcodeOrLabel,
+                    catalogSearchQuery = catalogSearchQuery
+                )
+            )
         } catch (e: GeminiApiException) {
             Result.failure(e)
         } catch (e: Exception) {
@@ -1087,4 +1133,17 @@ data class ParsedPriceQuote(
     val storeNameHint: String,
     val barcode: String,
     val notes: String
+)
+
+data class GeminiImagePart(
+    val base64: String,
+    val roleLabel: String = "Foto del producto",
+    val mimeType: String = "image/jpeg"
+)
+
+data class MultiPhotoProductResult(
+    val product: BabyProduct,
+    val bestCoverPhotoIndex: Int,
+    val onlyBarcodeOrLabel: Boolean,
+    val catalogSearchQuery: String
 )

@@ -101,6 +101,14 @@ import com.example.llegadadelbebe.domain.model.ProductStatus
 import java.io.ByteArrayOutputStream
 import java.io.File
 
+private enum class InventoryPhotoMode {
+    MULTI_TRAY,
+    BACK_PHOTO,
+    BARCODE_ONLY,
+    COVER_REPLACE_CONFIRM,
+    COVER_REPLACE_DETAIL
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InventoryScreen(
@@ -121,118 +129,173 @@ fun InventoryScreen(
 
     var showAddDialog by remember { mutableStateOf(false) }
     var geminiProductToConfirm by remember { mutableStateOf<BabyProduct?>(null) }
+    var suggestCoverImprovement by remember { mutableStateOf(false) }
     var selectedProductForDetail by remember { mutableStateOf<BabyProduct?>(null) }
     var productForFullscreenPhoto by remember { mutableStateOf<BabyProduct?>(null) }
     var cameraErrorMessage by remember { mutableStateOf("") }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-    var isScanningBackPhoto by remember { mutableStateOf(false) }
-    var isScanningBarcodeOnly by remember { mutableStateOf(false) }
+    var photoTargetMode by remember { mutableStateOf(InventoryPhotoMode.MULTI_TRAY) }
+    var multiPhotoTray by remember { mutableStateOf<List<ScanPhotoAttachment>>(emptyList()) }
+    var showMultiPhotoDialog by remember { mutableStateOf(false) }
     var pendingProductMissingInfo by remember { mutableStateOf<BabyProduct?>(null) }
     var multiPhotoAttemptCount by remember { mutableIntStateOf(1) }
     var syncFeedbackMessage by remember { mutableStateOf<String?>(null) }
     var syncFeedbackIsError by remember { mutableStateOf(false) }
 
-    val processInventoryUri: (Uri) -> Unit = { uri ->
-        coroutineScope.launch {
-            val processed = ImageCaptureHelper.processUriInBackground(context, uri)
-            if (processed == null) {
-                cameraErrorMessage = "No se pudo procesar la fotografía seleccionada."
-                return@launch
-            }
-            cameraErrorMessage = ""
-            val highRes = processed.highResBase64
-            val thumb = processed.thumbBase64
-            val barcode = runCatching {
-                BarcodeScannerHelper.scanBarcode(processed.scaledBitmap)
-            }.getOrNull()
+    val processInventoryUris: (List<Uri>) -> Unit = { uris ->
+        if (uris.isNotEmpty()) {
+            coroutineScope.launch {
+                val activeMode = photoTargetMode
+                photoTargetMode = InventoryPhotoMode.MULTI_TRAY
+                cameraErrorMessage = ""
 
-            if (isScanningBarcodeOnly) {
-                isScanningBarcodeOnly = false
-                if (!barcode.isNullOrBlank()) {
+                if (activeMode == InventoryPhotoMode.COVER_REPLACE_CONFIRM) {
+                    val processed = ImageCaptureHelper.processUriInBackground(context, uris.first())
                     val current = geminiProductToConfirm
-                    if (current != null) {
-                        val variant = BarcodeHelper.resolveCountryVariant(barcode, current.manufacturedIn)
-                        geminiProductToConfirm = current.copy(barcode = barcode, countryVariant = variant)
+                    if (processed != null && current != null) {
+                        geminiProductToConfirm = current.copy(
+                            photoBase64 = processed.thumbBase64,
+                            rawPhotoBase64 = processed.thumbBase64
+                        )
+                        suggestCoverImprovement = false
+                        syncFeedbackMessage = "✅ Nueva portada aplicada al producto. Revisa y guarda."
+                        syncFeedbackIsError = false
                     } else {
-                        viewModel.lookupBarcodeWithGemini(
-                            barcode = barcode,
+                        cameraErrorMessage = "No se pudo procesar la imagen de portada."
+                    }
+                    return@launch
+                }
+
+                if (activeMode == InventoryPhotoMode.COVER_REPLACE_DETAIL) {
+                    val processed = ImageCaptureHelper.processUriInBackground(context, uris.first())
+                    val current = selectedProductForDetail
+                    if (processed != null && current != null) {
+                        selectedProductForDetail = current.copy(
+                            photoBase64 = processed.thumbBase64,
+                            rawPhotoBase64 = processed.thumbBase64
+                        )
+                        syncFeedbackMessage = "✅ Nueva portada cargada. Toca Guardar Cambios para sincronizar."
+                        syncFeedbackIsError = false
+                    } else {
+                        cameraErrorMessage = "No se pudo procesar la imagen de portada."
+                    }
+                    return@launch
+                }
+
+                if (activeMode == InventoryPhotoMode.BARCODE_ONLY) {
+                    val processed = ImageCaptureHelper.processUriInBackground(context, uris.first())
+                    val barcode = processed?.let {
+                        runCatching { BarcodeScannerHelper.scanBarcode(it.scaledBitmap) }.getOrNull()
+                    }
+                    if (!barcode.isNullOrBlank()) {
+                        val current = geminiProductToConfirm
+                        if (current != null) {
+                            val variant = BarcodeHelper.resolveCountryVariant(barcode, current.manufacturedIn)
+                            geminiProductToConfirm = current.copy(barcode = barcode, countryVariant = variant)
+                        } else {
+                            viewModel.lookupBarcodeWithGemini(
+                                barcode = barcode,
+                                apiKey = geminiApiKey,
+                                onError = { err -> cameraErrorMessage = err }
+                            ) { lookedUp ->
+                                if (lookedUp != null) {
+                                    geminiProductToConfirm = lookedUp
+                                } else if (cameraErrorMessage.isBlank()) {
+                                    cameraErrorMessage = "Código leído: $barcode. Ingresa el nombre para completar la ficha."
+                                }
+                            }
+                        }
+                    } else {
+                        cameraErrorMessage = "No se detectó código de barras en la imagen. Intenta enfocar más de cerca."
+                    }
+                    return@launch
+                }
+
+                if (activeMode == InventoryPhotoMode.BACK_PHOTO) {
+                    val processed = ImageCaptureHelper.processUriInBackground(context, uris.first())
+                    val current = pendingProductMissingInfo ?: geminiProductToConfirm
+                    if (processed != null && current != null) {
+                        val barcode = runCatching { BarcodeScannerHelper.scanBarcode(processed.scaledBitmap) }.getOrNull()
+                        viewModel.complementProductDetailsWithPhoto(
+                            base64Image = processed.highResBase64,
+                            existingProduct = current,
+                            detectedBarcode = barcode,
                             apiKey = geminiApiKey,
                             onError = { err -> cameraErrorMessage = err }
-                        ) { lookedUp ->
-                            if (lookedUp != null) {
-                                geminiProductToConfirm = lookedUp
-                            } else if (cameraErrorMessage.isBlank()) {
-                                cameraErrorMessage = "Código leído: $barcode. Ingresa el nombre para completar la ficha."
-                            }
-                        }
-                    }
-                } else {
-                    cameraErrorMessage = "No se detectó código de barras en la imagen. Intenta enfocar más de cerca."
-                }
-            } else {
-                val current = pendingProductMissingInfo ?: geminiProductToConfirm
-                if (isScanningBackPhoto && current != null) {
-                    isScanningBackPhoto = false
-                    viewModel.complementProductDetailsWithPhoto(
-                        base64Image = highRes,
-                        existingProduct = current,
-                        detectedBarcode = barcode,
-                        apiKey = geminiApiKey,
-                        onError = { err -> cameraErrorMessage = err }
-                    ) { updated ->
-                        multiPhotoAttemptCount++
-                        val stillNeedsMore = updated.missingInfoPrompt.isNotBlank() ||
-                            (updated.needsBackLabelIngredients() && updated.ingredients.isBlank() && multiPhotoAttemptCount < 6)
-                        if (stillNeedsMore) {
-                            pendingProductMissingInfo = updated
-                            geminiProductToConfirm = null
-                            if (cameraErrorMessage.isBlank()) {
-                                cameraErrorMessage = "Foto $multiPhotoAttemptCount analizada: Aún no se detectaron todos los ingredientes o datos. Toma otra toma de cerca de la sección 'INGREDIENTS:'."
-                            }
-                        } else {
-                            pendingProductMissingInfo = null
-                            geminiProductToConfirm = updated
-                            if (cameraErrorMessage.isBlank()) {
-                                cameraErrorMessage = "✅ ¡Foto $multiPhotoAttemptCount exitosa! Datos e ingredientes extraídos correctamente."
-                            }
-                        }
-                    }
-                } else {
-                    isScanningBackPhoto = false
-                    multiPhotoAttemptCount = 1
-                    viewModel.analyzePhoto(
-                        base64Image = highRes,
-                        thumbnailBase64 = thumb,
-                        detectedBarcode = barcode,
-                        apiKey = geminiApiKey,
-                        onError = { err -> cameraErrorMessage = err }
-                    ) { extracted ->
-                        if (extracted != null) {
-                            val needsBackPhoto = extracted.missingInfoPrompt.isNotBlank() ||
-                                (extracted.needsBackLabelIngredients() && extracted.ingredients.isBlank())
-                            if (needsBackPhoto) {
-                                pendingProductMissingInfo = extracted
+                        ) { updated ->
+                            multiPhotoAttemptCount++
+                            val stillNeedsMore = updated.missingInfoPrompt.isNotBlank() ||
+                                (updated.needsBackLabelIngredients() && updated.ingredients.isBlank() && multiPhotoAttemptCount < 6)
+                            if (stillNeedsMore) {
+                                pendingProductMissingInfo = updated
                                 geminiProductToConfirm = null
+                                if (cameraErrorMessage.isBlank()) {
+                                    cameraErrorMessage = "Foto $multiPhotoAttemptCount analizada: Aún no se detectaron todos los ingredientes o datos. Toma otra toma de cerca de la sección 'INGREDIENTS:'."
+                                }
                             } else {
                                 pendingProductMissingInfo = null
-                                geminiProductToConfirm = extracted
+                                geminiProductToConfirm = updated
+                                if (cameraErrorMessage.isBlank()) {
+                                    cameraErrorMessage = "✅ ¡Foto $multiPhotoAttemptCount exitosa! Datos e ingredientes extraídos correctamente."
+                                }
                             }
-                        } else if (cameraErrorMessage.isBlank()) {
-                            cameraErrorMessage = "No se pudo extraer la información del producto. Intenta con más luz o usa registro manual."
                         }
                     }
+                    return@launch
+                }
+
+                // Modo por defecto: Bandeja Multi-Foto (hasta 5 fotos combinadas para Gemini)
+                val maxPhotos = 5
+                val currentTray = multiPhotoTray.toMutableList()
+                val remainingSlots = (maxPhotos - currentTray.size).coerceAtLeast(0)
+                if (remainingSlots == 0) {
+                    cameraErrorMessage = "Ya tienes $maxPhotos fotos en la bandeja. Elimina una para agregar otra."
+                    showMultiPhotoDialog = true
+                    return@launch
+                }
+
+                var addedAny = false
+                for (uri in uris.take(remainingSlots)) {
+                    val processed = ImageCaptureHelper.processUriInBackground(context, uri) ?: continue
+                    val barcode = runCatching { BarcodeScannerHelper.scanBarcode(processed.scaledBitmap) }.getOrNull()
+                    val alreadyHasFullCover = currentTray.any { it.role == ScanPhotoRole.FULL_PRODUCT }
+                    val inferredRole = when {
+                        !barcode.isNullOrBlank() && alreadyHasFullCover -> ScanPhotoRole.BARCODE
+                        currentTray.isEmpty() && !barcode.isNullOrBlank() -> ScanPhotoRole.BARCODE
+                        !alreadyHasFullCover -> ScanPhotoRole.FULL_PRODUCT
+                        currentTray.none { it.role == ScanPhotoRole.INGREDIENTS } -> ScanPhotoRole.INGREDIENTS
+                        else -> ScanPhotoRole.LABEL
+                    }
+                    currentTray.add(
+                        ScanPhotoAttachment(
+                            highResBase64 = processed.highResBase64,
+                            thumbBase64 = processed.thumbBase64,
+                            detectedBarcode = barcode,
+                            role = inferredRole
+                        )
+                    )
+                    addedAny = true
+                }
+
+                if (addedAny) {
+                    multiPhotoTray = currentTray
+                    showMultiPhotoDialog = true
+                } else {
+                    cameraErrorMessage = "No se pudo procesar ninguna de las fotografías seleccionadas."
                 }
             }
         }
     }
 
-    // Lanzador de Cámara HD (1280px para OCR de Gemini + miniatura 300px para el mosaico + escáner de código de barra)
+    // Lanzador de Cámara HD (1280px para OCR de Gemini + miniatura 300px para portada/bandeja + escáner de código)
     val highResCameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success: Boolean ->
         val uri = pendingCameraUri ?: runCatching { getDeterministicCameraUri(context) }.getOrNull()
         if (success && uri != null) {
-            processInventoryUri(uri)
+            processInventoryUris(listOf(uri))
+        } else if (multiPhotoTray.isNotEmpty() && photoTargetMode == InventoryPhotoMode.MULTI_TRAY) {
+            showMultiPhotoDialog = true
         }
     }
 
@@ -268,12 +331,14 @@ fun InventoryScreen(
         }
     }
 
-    // Lanzador de Galería con miniatura para el mosaico
+    // Lanzador de Galería con selección múltiple (1 o varias fotos de golpe)
     val galleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            processInventoryUri(uri)
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            processInventoryUris(uris)
+        } else if (multiPhotoTray.isNotEmpty() && photoTargetMode == InventoryPhotoMode.MULTI_TRAY) {
+            showMultiPhotoDialog = true
         }
     }
 
@@ -562,7 +627,7 @@ fun InventoryScreen(
                     ) {
                         FilledIconButton(
                             onClick = {
-                                isScanningBackPhoto = true
+                                photoTargetMode = InventoryPhotoMode.BACK_PHOTO
                                 launchCameraSafe()
                             },
                             modifier = Modifier.size(48.dp),
@@ -572,7 +637,7 @@ fun InventoryScreen(
                         }
                         FilledTonalIconButton(
                             onClick = {
-                                isScanningBackPhoto = true
+                                photoTargetMode = InventoryPhotoMode.BACK_PHOTO
                                 galleryLauncher.launch("image/*")
                             },
                             modifier = Modifier.size(48.dp)
@@ -585,7 +650,7 @@ fun InventoryScreen(
                         onClick = {
                             geminiProductToConfirm = missingProduct
                             pendingProductMissingInfo = null
-                            isScanningBackPhoto = false
+                            photoTargetMode = InventoryPhotoMode.MULTI_TRAY
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -596,6 +661,73 @@ fun InventoryScreen(
         }
     }
 
+    // Bandeja Multi-Foto (hasta 5 fotos: artículo completo, ingredientes, etiqueta, código de barras)
+    if (showMultiPhotoDialog && multiPhotoTray.isNotEmpty()) {
+        MultiPhotoScanDialog(
+            attachments = multiPhotoTray,
+            maxPhotos = 5,
+            onAddFromCamera = {
+                showMultiPhotoDialog = false
+                photoTargetMode = InventoryPhotoMode.MULTI_TRAY
+                launchCameraSafe()
+            },
+            onAddFromGallery = {
+                showMultiPhotoDialog = false
+                photoTargetMode = InventoryPhotoMode.MULTI_TRAY
+                galleryLauncher.launch("image/*")
+            },
+            onRemoveAttachment = { removeId ->
+                val updated = multiPhotoTray.filterNot { it.id == removeId }
+                multiPhotoTray = updated
+                if (updated.isEmpty()) showMultiPhotoDialog = false
+            },
+            onCycleRole = { targetId ->
+                multiPhotoTray = multiPhotoTray.map { item ->
+                    if (item.id == targetId) item.copy(role = item.role.next()) else item
+                }
+            },
+            onMarkAsCover = { targetId ->
+                multiPhotoTray = multiPhotoTray.map { item ->
+                    item.copy(
+                        isPreferredCover = item.id == targetId,
+                        role = if (item.id == targetId) ScanPhotoRole.FULL_PRODUCT else item.role
+                    )
+                }
+            },
+            onAnalyze = {
+                val batch = multiPhotoTray
+                showMultiPhotoDialog = false
+                multiPhotoAttemptCount = batch.size
+                viewModel.analyzeMultiplePhotos(
+                    attachments = batch,
+                    apiKey = geminiApiKey,
+                    onError = { err -> cameraErrorMessage = err }
+                ) { extracted, needsBetterCover ->
+                    multiPhotoTray = emptyList()
+                    if (extracted != null) {
+                        suggestCoverImprovement = needsBetterCover
+                        val needsBackPhoto = extracted.missingInfoPrompt.isNotBlank() ||
+                            (extracted.needsBackLabelIngredients() && extracted.ingredients.isBlank())
+                        if (needsBackPhoto) {
+                            pendingProductMissingInfo = extracted
+                            geminiProductToConfirm = null
+                        } else {
+                            pendingProductMissingInfo = null
+                            geminiProductToConfirm = extracted
+                        }
+                    } else if (cameraErrorMessage.isBlank()) {
+                        cameraErrorMessage = "No se pudo extraer la información del producto. Intenta con más luz o usa registro manual."
+                    }
+                }
+            },
+            onDismiss = {
+                showMultiPhotoDialog = false
+                multiPhotoTray = emptyList()
+                photoTargetMode = InventoryPhotoMode.MULTI_TRAY
+            }
+        )
+    }
+
     // Ventana de Confirmación tras tomar la foto
     geminiProductToConfirm?.let { product ->
         val duplicateMatch = remember(product.id, product.barcode, product.name, product.brand, product.stageSize, products) {
@@ -604,6 +736,7 @@ fun InventoryScreen(
         ConfirmGeminiProductDialog(
             initialProduct = product,
             duplicateProduct = duplicateMatch,
+            suggestCoverImprovement = suggestCoverImprovement,
             onMergeWithDuplicate = { existing, addedPacks, scanned ->
                 syncFeedbackMessage = "⏳ Sumando +$addedPacks paquete(s) a '${existing.name}'..."
                 syncFeedbackIsError = false
@@ -617,21 +750,33 @@ fun InventoryScreen(
                 }
                 geminiProductToConfirm = null
                 pendingProductMissingInfo = null
-                isScanningBackPhoto = false
+                suggestCoverImprovement = false
+                photoTargetMode = InventoryPhotoMode.MULTI_TRAY
             },
             onDismiss = {
                 geminiProductToConfirm = null
-                isScanningBackPhoto = false
+                suggestCoverImprovement = false
+                photoTargetMode = InventoryPhotoMode.MULTI_TRAY
             },
             onScanBackPhoto = { currentSnapshot ->
                 geminiProductToConfirm = currentSnapshot
                 pendingProductMissingInfo = currentSnapshot
-                isScanningBackPhoto = true
+                photoTargetMode = InventoryPhotoMode.BACK_PHOTO
                 launchCameraSafe()
             },
             onScanBarcode = {
-                isScanningBarcodeOnly = true
+                photoTargetMode = InventoryPhotoMode.BARCODE_ONLY
                 launchCameraSafe()
+            },
+            onPickCoverFromCamera = { currentSnapshot ->
+                geminiProductToConfirm = currentSnapshot
+                photoTargetMode = InventoryPhotoMode.COVER_REPLACE_CONFIRM
+                launchCameraSafe()
+            },
+            onPickCoverFromGallery = { currentSnapshot ->
+                geminiProductToConfirm = currentSnapshot
+                photoTargetMode = InventoryPhotoMode.COVER_REPLACE_CONFIRM
+                galleryLauncher.launch("image/*")
             },
             onConfirm = { confirmed ->
                 syncFeedbackMessage = "⏳ Guardando '${confirmed.name}' y sincronizando con Google Sheets..."
@@ -647,7 +792,8 @@ fun InventoryScreen(
                 }
                 geminiProductToConfirm = null
                 pendingProductMissingInfo = null
-                isScanningBackPhoto = false
+                suggestCoverImprovement = false
+                photoTargetMode = InventoryPhotoMode.MULTI_TRAY
             }
         )
     }
@@ -656,7 +802,18 @@ fun InventoryScreen(
     selectedProductForDetail?.let { product ->
         ProductDetailDialog(
             product = product,
-            onDismiss = { selectedProductForDetail = null },
+            onDismiss = {
+                selectedProductForDetail = null
+                photoTargetMode = InventoryPhotoMode.MULTI_TRAY
+            },
+            onPickNewCoverCamera = {
+                photoTargetMode = InventoryPhotoMode.COVER_REPLACE_DETAIL
+                launchCameraSafe()
+            },
+            onPickNewCoverGallery = {
+                photoTargetMode = InventoryPhotoMode.COVER_REPLACE_DETAIL
+                galleryLauncher.launch("image/*")
+            },
             onUpdateProduct = { updated ->
                 syncFeedbackMessage = "⏳ Sincronizando actualización de '${updated.name}' en Google Sheets..."
                 syncFeedbackIsError = false
@@ -701,7 +858,7 @@ fun InventoryScreen(
             onDismiss = { showAddDialog = false },
             onScanBarcode = {
                 showAddDialog = false
-                isScanningBarcodeOnly = true
+                photoTargetMode = InventoryPhotoMode.BARCODE_ONLY
                 launchCameraSafe()
             },
             onSave = { newProduct ->
