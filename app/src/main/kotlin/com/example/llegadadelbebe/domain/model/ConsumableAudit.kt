@@ -36,6 +36,17 @@ data class DiaperSizeBreakdown(
 )
 
 /**
+ * Talla clasificada de pañal sin solapamientos ni falsos positivos por peso en kg.
+ */
+enum class DiaperSizeTier {
+    RN,
+    P,
+    M,
+    G,
+    XG_PLUS
+}
+
+/**
  * Resumen generalizado de pañales y toallitas para consolidar en "¿Qué Tenemos?".
  */
 data class GeneralConsumablesSummary(
@@ -46,7 +57,8 @@ data class GeneralConsumablesSummary(
     val sizeM: DiaperSizeBreakdown,
     val sizeG: DiaperSizeBreakdown,
     val totalWipesPackages: Int,
-    val totalWipesUnits: Int
+    val totalWipesUnits: Int,
+    val sizeXgPlus: DiaperSizeBreakdown? = null
 )
 
 /**
@@ -90,7 +102,13 @@ data class ConsumablesAuditSummary(
     val giftedAudit: ConsumableCategoryAudit? = null, // Pañales regalados (Baby Shower)
     val geminiSmartAdvice: String = "",
     val generalSummary: GeneralConsumablesSummary? = null,
-    val hospitalBagSections: List<HospitalBagSection> = emptyList()
+    val hospitalBagSections: List<HospitalBagSection> = emptyList(),
+    val diaperCream: ConsumableCategoryAudit? = null,
+    val healthKit: ConsumableCategoryAudit? = null,
+    val feedingEssentials: ConsumableCategoryAudit? = null,
+    val sleepEssentials: ConsumableCategoryAudit? = null,
+    val transportEssentials: ConsumableCategoryAudit? = null,
+    val inventoryMatchedBagItemIds: Set<String> = emptySet()
 ) {
     // Compatibilidad para código o pruebas previas
     val diapersSize1: ConsumableCategoryAudit get() = diapersSizeP

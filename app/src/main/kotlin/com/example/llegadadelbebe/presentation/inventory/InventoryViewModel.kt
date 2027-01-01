@@ -4,12 +4,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.llegadadelbebe.core.util.BarcodeHelper
 import com.example.llegadadelbebe.data.remote.CatalogImageFetcher
+import com.example.llegadadelbebe.data.remote.FarmatodoApiClient
 import com.example.llegadadelbebe.data.remote.GeminiClient
 import com.example.llegadadelbebe.data.repository.BabyInventoryRepository
 import com.example.llegadadelbebe.data.repository.CloudSyncStatus
 import com.example.llegadadelbebe.domain.model.BabyProduct
 import com.example.llegadadelbebe.domain.model.ProductCategory
 import com.example.llegadadelbebe.domain.model.ProductStatus
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -17,10 +19,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 class InventoryViewModel(
     private val repository: BabyInventoryRepository,
-    private val geminiClient: GeminiClient = GeminiClient()
+    private val geminiClient: GeminiClient = GeminiClient(),
+    private val farmatodoApiClient: FarmatodoApiClient = FarmatodoApiClient()
 ) : ViewModel() {
 
     private val _selectedCategory = MutableStateFlow<ProductCategory?>(null)
@@ -120,29 +124,89 @@ class InventoryViewModel(
         repository.deleteProduct(productId, googleSheetUrl)
     }
 
+    /**
+     * Busca si el producto escaneado ya existe en el inventario (por código de barras exacto
+     * o coincidencia normalizada de marca + nombre + talla).
+     */
+    fun findDuplicate(candidate: BabyProduct): BabyProduct? {
+        return findExistingDuplicate(candidate, repository.products.value)
+    }
+
+    /**
+     * Suma paquetes nuevos a un producto ya existente evitando duplicar filas en Sheets.
+     */
+    fun mergeScannedPackages(
+        existing: BabyProduct,
+        addedPackages: Int,
+        scannedProduct: BabyProduct,
+        googleSheetUrl: String?,
+        onSyncComplete: ((Boolean) -> Unit)? = null
+    ) {
+        val safeAdded = addedPackages.coerceAtLeast(1)
+        val unitsPerPack = existing.effectiveUnitsPerPackage.coerceAtLeast(scannedProduct.effectiveUnitsPerPackage)
+        val newPackageCount = existing.packageCount.coerceAtLeast(1) + safeAdded
+        val newTotal = newPackageCount * unitsPerPack
+        val merged = existing.copy(
+            packageCount = newPackageCount,
+            unitsPerPackage = unitsPerPack,
+            quantityCurrent = newTotal,
+            quantityTarget = maxOf(existing.quantityTarget, newTotal),
+            barcode = existing.barcode.ifBlank { scannedProduct.barcode },
+            ingredients = existing.ingredients.ifBlank { scannedProduct.ingredients },
+            expirationDate = existing.expirationDate.ifBlank { scannedProduct.expirationDate },
+            referencePriceUsd = existing.referencePriceUsd ?: scannedProduct.referencePriceUsd,
+            referencePriceSource = existing.referencePriceSource.ifBlank { scannedProduct.referencePriceSource },
+            updatedAt = System.currentTimeMillis()
+        )
+        repository.saveProduct(merged, googleSheetUrl, onSyncComplete)
+    }
+
     fun analyzePhoto(
         base64Image: String,
         thumbnailBase64: String = "",
         detectedBarcode: String? = null,
         apiKey: String,
+        onError: (String) -> Unit = {},
         onComplete: (BabyProduct?) -> Unit
     ) {
         viewModelScope.launch {
             _isAnalyzingPhoto.value = true
-            val result = geminiClient.extractProductFromImage(
-                base64Image = base64Image,
-                thumbnailBase64 = thumbnailBase64,
-                apiKey = apiKey
-            )
+            val cleanBarcode = detectedBarcode?.trim().orEmpty()
+
+            // Ejecutar en paralelo Gemini multimodal + búsqueda híbrida por código de barras (Farmatodo + OpenBeautyFacts)
+            val geminiDeferred = async {
+                geminiClient.extractProductFromImage(
+                    base64Image = base64Image,
+                    thumbnailBase64 = thumbnailBase64,
+                    apiKey = apiKey,
+                    detectedBarcode = cleanBarcode
+                )
+            }
+            val farmatodoDeferred = async {
+                if (cleanBarcode.length >= 8) {
+                    runCatching { farmatodoApiClient.searchProducts(cleanBarcode, bcvRate = 1.0, limit = 1).firstOrNull() }.getOrNull()
+                } else null
+            }
+            val obfDeferred = async {
+                if (cleanBarcode.length >= 8) {
+                    runCatching { CatalogImageFetcher.fetchOpenBeautyFactsByBarcode(cleanBarcode) }.getOrNull()
+                } else null
+            }
+
+            val result = geminiDeferred.await()
+            val farmatodoHit = farmatodoDeferred.await()
+            val obfHit = obfDeferred.await()
+
             if (result.isSuccess) {
                 var extracted = result.getOrNull()?.copy(registeredBy = _activeUser.value)
                 if (extracted != null) {
-                    // Integrar código de barra (de ML Kit o de Gemini) y resolver variante para Venezuela
-                    val finalBarcode = if (!detectedBarcode.isNullOrBlank()) detectedBarcode else extracted.barcode
+                    val finalBarcode = cleanBarcode.ifBlank { extracted.barcode }
                     val resolvedVariant = BarcodeHelper.resolveCountryVariant(finalBarcode, extracted.manufacturedIn)
                     extracted = extracted.copy(
                         barcode = finalBarcode,
-                        countryVariant = resolvedVariant
+                        countryVariant = resolvedVariant,
+                        ingredients = extracted.ingredients.ifBlank { obfHit?.ingredients.orEmpty() },
+                        brand = extracted.brand.ifBlank { farmatodoHit?.brand.orEmpty().ifBlank { obfHit?.brand.orEmpty() } }
                     )
 
                     // Buscar imagen de catálogo limpia (fondo blanco e-commerce) en internet
@@ -151,24 +215,62 @@ class InventoryViewModel(
                         brand = extracted.brand,
                         model = extracted.model,
                         category = extracted.category.displayName
+                    ) ?: if (!farmatodoHit?.mediaImageUrl.isNullOrBlank()) {
+                        CatalogImageFetcher.downloadAndProcessThumbnail(farmatodoHit!!.mediaImageUrl, maxDimension = 300)
+                    } else if (!obfHit?.imageUrl.isNullOrBlank()) {
+                        CatalogImageFetcher.downloadAndProcessThumbnail(obfHit!!.imageUrl, maxDimension = 300)
+                    } else null
+
+                    extracted = extracted.copy(
+                        photoBase64 = catalogThumb ?: thumbnailBase64,
+                        rawPhotoBase64 = thumbnailBase64
                     )
-                    if (catalogThumb != null) {
-                        extracted = extracted.copy(
-                            photoBase64 = catalogThumb,
-                            rawPhotoBase64 = thumbnailBase64
-                        )
-                    } else {
-                        extracted = extracted.copy(
-                            photoBase64 = thumbnailBase64,
-                            rawPhotoBase64 = thumbnailBase64
-                        )
-                    }
                 }
                 _isAnalyzingPhoto.value = false
                 onComplete(extracted)
             } else {
-                _isAnalyzingPhoto.value = false
-                onComplete(null)
+                val errMsg = result.exceptionOrNull()?.message
+                    ?: "No se pudo conectar con Gemini para analizar la foto."
+                // Fallback híbrido: si Gemini falló pero tenemos código de barras encontrado en Farmatodo/OpenBeautyFacts, prellenar ficha
+                if (farmatodoHit != null || obfHit != null) {
+                    val fallbackName = farmatodoHit?.name?.ifBlank { obfHit?.name.orEmpty() } ?: obfHit?.name.orEmpty()
+                    val fallbackBrand = farmatodoHit?.brand?.ifBlank { obfHit?.brand.orEmpty() } ?: obfHit?.brand.orEmpty()
+                    val fallbackImgUrl = farmatodoHit?.mediaImageUrl?.ifBlank { obfHit?.imageUrl.orEmpty() } ?: obfHit?.imageUrl.orEmpty()
+                    val fallbackThumb = if (fallbackImgUrl.isNotBlank()) {
+                        CatalogImageFetcher.downloadAndProcessThumbnail(fallbackImgUrl, maxDimension = 300)
+                    } else null
+                    val sourceLabel = listOfNotNull(
+                        farmatodoHit?.let { "Farmatodo" },
+                        obfHit?.source
+                    ).joinToString(" + ")
+                    val fallbackProduct = BabyProduct(
+                        id = UUID.randomUUID().toString(),
+                        name = fallbackName.ifBlank { "Producto escaneado" },
+                        brand = fallbackBrand,
+                        model = obfHit?.quantityLabel.orEmpty(),
+                        category = ProductCategory.WIPES_HYGIENE,
+                        stageSize = "",
+                        packageCount = 1,
+                        unitsPerPackage = 1,
+                        quantityCurrent = 1,
+                        quantityTarget = 1,
+                        status = ProductStatus.PURCHASED,
+                        ingredients = obfHit?.ingredients.orEmpty(),
+                        photoBase64 = fallbackThumb ?: thumbnailBase64,
+                        rawPhotoBase64 = thumbnailBase64,
+                        barcode = cleanBarcode,
+                        countryVariant = BarcodeHelper.resolveCountryVariant(cleanBarcode, ""),
+                        registeredBy = _activeUser.value,
+                        geminiOpinion = "Prellenado automáticamente desde $sourceLabel porque Gemini no estuvo disponible."
+                    )
+                    _isAnalyzingPhoto.value = false
+                    onError("Gemini no respondió ($errMsg). Se prellenó con $sourceLabel.")
+                    onComplete(fallbackProduct)
+                } else {
+                    _isAnalyzingPhoto.value = false
+                    onError(errMsg)
+                    onComplete(null)
+                }
             }
         }
     }
@@ -181,6 +283,7 @@ class InventoryViewModel(
         existingProduct: BabyProduct,
         detectedBarcode: String? = null,
         apiKey: String,
+        onError: (String) -> Unit = {},
         onComplete: (BabyProduct) -> Unit
     ) {
         viewModelScope.launch {
@@ -201,6 +304,7 @@ class InventoryViewModel(
                 )
                 onComplete(updated)
             } else {
+                onError(result.exceptionOrNull()?.message ?: "No se pudo analizar la foto adicional con Gemini.")
                 onComplete(existingProduct)
             }
         }
@@ -212,11 +316,22 @@ class InventoryViewModel(
     fun lookupBarcodeWithGemini(
         barcode: String,
         apiKey: String,
+        onError: (String) -> Unit = {},
         onResult: (BabyProduct?) -> Unit
     ) {
         viewModelScope.launch {
             _isAnalyzingPhoto.value = true
-            val result = geminiClient.lookupProductByBarcode(barcode, apiKey)
+            val cleanBarcode = barcode.trim()
+            val obfDeferred = async {
+                runCatching { CatalogImageFetcher.fetchOpenBeautyFactsByBarcode(cleanBarcode) }.getOrNull()
+            }
+            val farmatodoDeferred = async {
+                runCatching { farmatodoApiClient.searchProducts(cleanBarcode, bcvRate = 1.0, limit = 1).firstOrNull() }.getOrNull()
+            }
+            val result = geminiClient.lookupProductByBarcode(cleanBarcode, apiKey)
+            val obfHit = obfDeferred.await()
+            val farmatodoHit = farmatodoDeferred.await()
+
             if (result.isSuccess) {
                 var product = result.getOrNull()?.copy(registeredBy = _activeUser.value)
                 if (product != null) {
@@ -225,16 +340,88 @@ class InventoryViewModel(
                         brand = product.brand,
                         model = product.model,
                         category = product.category.displayName
-                    )
+                    ) ?: farmatodoHit?.mediaImageUrl?.takeIf { it.isNotBlank() }?.let {
+                        CatalogImageFetcher.downloadAndProcessThumbnail(it, maxDimension = 300)
+                    }
                     if (catalogThumb != null) {
                         product = product.copy(photoBase64 = catalogThumb)
                     }
+                    product = product.copy(
+                        ingredients = product.ingredients.ifBlank { obfHit?.ingredients.orEmpty() }
+                    )
                 }
                 _isAnalyzingPhoto.value = false
                 onResult(product)
             } else {
-                _isAnalyzingPhoto.value = false
-                onResult(null)
+                val errMsg = result.exceptionOrNull()?.message ?: "Error buscando el código con Gemini."
+                if (farmatodoHit != null || obfHit != null) {
+                    val fallbackProduct = BabyProduct(
+                        id = UUID.randomUUID().toString(),
+                        name = farmatodoHit?.name?.ifBlank { obfHit?.name.orEmpty() } ?: obfHit?.name.orEmpty().ifBlank { "Producto escaneado" },
+                        brand = farmatodoHit?.brand?.ifBlank { obfHit?.brand.orEmpty() } ?: obfHit?.brand.orEmpty(),
+                        model = obfHit?.quantityLabel.orEmpty(),
+                        category = ProductCategory.WIPES_HYGIENE,
+                        barcode = cleanBarcode,
+                        ingredients = obfHit?.ingredients.orEmpty(),
+                        countryVariant = BarcodeHelper.resolveCountryVariant(cleanBarcode, ""),
+                        registeredBy = _activeUser.value,
+                        geminiOpinion = "Prellenado desde catálogo público porque Gemini no respondió."
+                    )
+                    _isAnalyzingPhoto.value = false
+                    onError("Gemini no respondió ($errMsg). Se prellenó desde catálogo público.")
+                    onResult(fallbackProduct)
+                } else {
+                    _isAnalyzingPhoto.value = false
+                    onError(errMsg)
+                    onResult(null)
+                }
+            }
+        }
+    }
+
+    companion object {
+        /**
+         * Detecta un duplicado existente comparando primero código de barras exacto
+         * y luego coincidencia normalizada de marca + nombre + talla.
+         */
+        fun findExistingDuplicate(
+            candidate: BabyProduct,
+            existing: List<BabyProduct>
+        ): BabyProduct? {
+            val cleanBarcode = candidate.barcode.filter { it.isDigit() }
+            if (cleanBarcode.length >= 8) {
+                val byBarcode = existing.firstOrNull {
+                    val otherCode = it.barcode.filter { ch -> ch.isDigit() }
+                    otherCode == cleanBarcode && it.id != candidate.id
+                }
+                if (byBarcode != null) return byBarcode
+            }
+
+            fun normalize(text: String): String = text.lowercase()
+                .replace(Regex("[áàä]"), "a")
+                .replace(Regex("[éèë]"), "e")
+                .replace(Regex("[íìï]"), "i")
+                .replace(Regex("[óòö]"), "o")
+                .replace(Regex("[úùü]"), "u")
+                .replace("ñ", "n")
+                .replace(Regex("[^a-z0-9 ]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+
+            val candName = normalize(candidate.name)
+            if (candName.length < 4) return null
+            val candBrand = normalize(candidate.brand)
+            val candSize = normalize(candidate.stageSize)
+
+            return existing.firstOrNull { other ->
+                if (other.id == candidate.id) return@firstOrNull false
+                val otherName = normalize(other.name)
+                val otherBrand = normalize(other.brand)
+                val otherSize = normalize(other.stageSize)
+                val sameName = otherName == candName
+                val sameBrand = candBrand.isBlank() || otherBrand.isBlank() || otherBrand == candBrand
+                val sameSize = candSize == otherSize
+                sameName && sameBrand && sameSize
             }
         }
     }

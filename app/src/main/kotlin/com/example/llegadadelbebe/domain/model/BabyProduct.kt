@@ -67,9 +67,31 @@ data class BabyProduct(
     val registeredBy: String = "",    // "Papá (Edward)" o "Mamá (Britney)"
     val updatedAt: Long = System.currentTimeMillis(),
     val referencePriceUsd: Double? = null, // Precio de referencia en USD fijado (por usuario o Farmatodo)
-    val referencePriceSource: String = ""   // Fuente: "Cargado por usuario", "Farmatodo Oficial", etc.
+    val referencePriceSource: String = "",  // Fuente: "Cargado por usuario", "Farmatodo Oficial", etc.
+    val requiresChemicalIngredients: Boolean = true // false para accesorios físicos/textiles sin INCI
 ) {
     val hasReferencePrice: Boolean get() = referencePriceUsd != null && referencePriceUsd > 0.0
+
+    /**
+     * Determina de forma confiable si este artículo realmente necesita foto del reverso con ingredientes INCI.
+     * Evita falsas alertas en accesorios físicos (termómetro, cortauñas, teteros, aspirador nasal, cepillo, etc.).
+     */
+    fun needsBackLabelIngredients(): Boolean {
+        if (!requiresChemicalIngredients) return false
+        if (category !in listOf(ProductCategory.WIPES_HYGIENE, ProductCategory.HEALTH, ProductCategory.FEEDING)) {
+            return false
+        }
+        val lower = "$name $brand $model".lowercase()
+        val physicalAccessoryKeywords = listOf(
+            "termómetro", "termometro", "cortauñas", "cortaunas", "corta uña", "tijera",
+            "aspirador", "pera nasal", "cepillo", "peine", "tetero", "biberón", "biberon",
+            "tetina", "chupón", "chupon", "chupete", "extractor", "calentador", "esterilizador",
+            "kit de aseo", "kit cuidado", "set de cuidado", "mordedor", "termo", "toalla",
+            "esponja", "bañera", "banera", "bacinica", "cuchar", "plato", "babero", "muselina",
+            "lima", "set manicura", "cojín", "cojin", "almohada"
+        )
+        return physicalAccessoryKeywords.none { lower.contains(it) }
+    }
     /**
      * Resuelve cuántas unidades vienen contenidas en 1 paquete.
      * Si unitsPerPackage fue registrado como 1 pero quantityCurrent es mayor (ej: paquete de 20 pañales),

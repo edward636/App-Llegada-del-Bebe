@@ -104,7 +104,7 @@ fun MainNavigation(
     var activeUserState by remember { mutableStateOf(localPreferences.getActiveUser()) }
 
     val googleSheetUrlState = remember { SecureConfig.getGoogleSheetUrl() }
-    val geminiApiKeyState = remember { SecureConfig.getGeminiApiKey() }
+    var geminiApiKeyState by remember { mutableStateOf(SecureConfig.resolveGeminiApiKey(localPreferences)) }
 
     // Estado de actualización OTA
     var pendingUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
@@ -355,6 +355,11 @@ fun MainNavigation(
                             currentLmp = lmpDateState,
                             currentUser = activeUserState,
                             currentThemeMode = currentThemeMode,
+                            currentGeminiApiKey = localPreferences.getCustomGeminiApiKey(),
+                            onGeminiApiKeySaved = { newKey ->
+                                localPreferences.saveCustomGeminiApiKey(newKey)
+                                geminiApiKeyState = SecureConfig.resolveGeminiApiKey(localPreferences)
+                            },
                             onThemeModeChanged = onThemeModeChanged,
                             onSaveBabySettings = { newName, newLmp, newUser ->
                                 babyNameState = newName

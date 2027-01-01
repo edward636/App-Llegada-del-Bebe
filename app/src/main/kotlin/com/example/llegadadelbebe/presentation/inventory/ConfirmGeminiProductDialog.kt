@@ -65,18 +65,22 @@ import com.example.llegadadelbebe.domain.model.BabyProduct
 import com.example.llegadadelbebe.domain.model.ProductCategory
 import com.example.llegadadelbebe.domain.model.ProductSafetyLevel
 import com.example.llegadadelbebe.domain.model.ProductStatus
+import com.example.llegadadelbebe.ui.theme.LocalMaternalColors
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConfirmGeminiProductDialog(
     initialProduct: BabyProduct,
+    duplicateProduct: BabyProduct? = null,
+    onMergeWithDuplicate: ((BabyProduct, Int, BabyProduct) -> Unit)? = null,
     onDismiss: () -> Unit,
     onScanBackPhoto: ((BabyProduct) -> Unit)? = null,
     onScanBarcode: (() -> Unit)? = null,
     onConfirm: (BabyProduct) -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val maternal = LocalMaternalColors.current
 
     var name by remember(initialProduct.id) { mutableStateOf(initialProduct.name) }
     var brand by remember(initialProduct.id) { mutableStateOf(initialProduct.brand) }
@@ -137,9 +141,9 @@ fun ConfirmGeminiProductDialog(
     }
 
     val safetyColor = when (safetyLevel) {
-        ProductSafetyLevel.SAFE -> Color(0xFF2E7D32)
-        ProductSafetyLevel.CAUTION -> Color(0xFFEF6C00)
-        ProductSafetyLevel.WARNING -> Color(0xFFC62828)
+        ProductSafetyLevel.SAFE -> maternal.successText
+        ProductSafetyLevel.CAUTION -> maternal.warningText
+        ProductSafetyLevel.WARNING -> maternal.dangerText
     }
 
     val totalCalculatedUnits = packageCount.coerceAtLeast(1) * unitsPerPackage.coerceAtLeast(1)
@@ -152,6 +156,7 @@ fun ConfirmGeminiProductDialog(
     }
 
     val buildCurrentSnapshot: () -> BabyProduct = {
+        val parsedRefPrice = referencePriceText.replace(",", ".").toDoubleOrNull()?.takeIf { it > 0.0 }
         initialProduct.copy(
             name = name.trim(),
             brand = brand.trim(),
@@ -173,7 +178,13 @@ fun ConfirmGeminiProductDialog(
             countryVariant = countryVariant.trim(),
             usefulUntilAge = usefulUntilAge.trim(),
             geminiOpinion = geminiOpinion.trim(),
-            registeredBy = registeredBy
+            registeredBy = registeredBy,
+            referencePriceUsd = parsedRefPrice ?: initialProduct.referencePriceUsd,
+            referencePriceSource = if (parsedRefPrice != null) {
+                initialProduct.referencePriceSource.ifBlank { "Cargado por $registeredBy" }
+            } else {
+                initialProduct.referencePriceSource
+            }
         )
     }
 
@@ -393,13 +404,47 @@ fun ConfirmGeminiProductDialog(
                     }
                 }
 
-                // 3. AVISO INTELIGENTE: Si falta información (ingredientes o vencimiento), solicitar foto de reverso
-                if (initialProduct.missingInfoPrompt.isNotBlank() || (ingredients.isBlank() && category in listOf(ProductCategory.WIPES_HYGIENE, ProductCategory.HEALTH, ProductCategory.FEEDING))) {
+                // Banner inteligente de producto duplicado: permite sumar paquetes en 1 toque
+                if (duplicateProduct != null && onMergeWithDuplicate != null) {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8E1)),
-                        border = BorderStroke(1.dp, Color(0xFFFFB300))
+                        colors = CardDefaults.cardColors(containerColor = maternal.infoBg),
+                        border = BorderStroke(1.dp, maternal.infoText.copy(alpha = 0.4f))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "ℹ️ Ya tienes \"${duplicateProduct.name}\" (${duplicateProduct.displayQuantityLabel})",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = maternal.infoText
+                            )
+                            Text(
+                                text = "Para evitar duplicar artículos en tu inventario, puedes sumar este escaneo directamente al registro existente.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = {
+                                    onMergeWithDuplicate(duplicateProduct, packageCount.coerceAtLeast(1), buildCurrentSnapshot())
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Sumar +${packageCount.coerceAtLeast(1)} paquete(s) al existente", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                // 3. AVISO INTELIGENTE: Si falta información (ingredientes o vencimiento) en productos químicos
+                val shouldRequestIngredients = buildCurrentSnapshot().needsBackLabelIngredients()
+                if (initialProduct.missingInfoPrompt.isNotBlank() || (ingredients.isBlank() && shouldRequestIngredients)) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = maternal.warningBg),
+                        border = BorderStroke(1.dp, maternal.warningText.copy(alpha = 0.45f))
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -409,7 +454,7 @@ fun ConfirmGeminiProductDialog(
                                     text = "Falta información de ingredientes o vencimiento",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp,
-                                    color = Color(0xFFF57F17)
+                                    color = maternal.warningText
                                 )
                             }
                             Text(
@@ -417,13 +462,13 @@ fun ConfirmGeminiProductDialog(
                                     "No se detectaron ingredientes o fecha de caducidad en el frente. Fotografía el reverso del frasco o caja para completar los datos al 100%."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF37474F)
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             if (onScanBackPhoto != null) {
                                 FilledIconButton(
                                     onClick = { onScanBackPhoto.invoke(buildCurrentSnapshot()) },
                                     modifier = Modifier.size(40.dp),
-                                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFF57F17))
+                                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = maternal.warningText)
                                 ) {
                                     Text("📷", fontSize = 18.sp)
                                 }
@@ -643,9 +688,9 @@ fun ConfirmGeminiProductDialog(
                     ProductSafetyLevel.entries.forEach { level ->
                         val isSelected = safetyLevel == level
                         val chipColor = when (level) {
-                            ProductSafetyLevel.SAFE -> Color(0xFF2E7D32)
-                            ProductSafetyLevel.CAUTION -> Color(0xFFEF6C00)
-                            ProductSafetyLevel.WARNING -> Color(0xFFC62828)
+                            ProductSafetyLevel.SAFE -> maternal.successText
+                            ProductSafetyLevel.CAUTION -> maternal.warningText
+                            ProductSafetyLevel.WARNING -> maternal.dangerText
                         }
                         FilterChip(
                             selected = isSelected,

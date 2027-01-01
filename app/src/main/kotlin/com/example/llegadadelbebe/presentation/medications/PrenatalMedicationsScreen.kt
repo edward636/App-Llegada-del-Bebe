@@ -16,6 +16,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -86,7 +87,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import com.example.llegadadelbebe.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -452,18 +456,16 @@ fun AdherenceHeroCard(adherence: MedicationAdherenceSummary) {
                 modifier = Modifier.weight(1f)
             ) {
                 Surface(
-                    shape = CircleShape,
-                    color = if (adherence.isFullyCompletedToday) maternal.successBorder.copy(alpha = 0.25f) else maternal.momContainer,
-                    modifier = Modifier.size(40.dp)
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFFFDFBF7),
+                    modifier = Modifier.size(56.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (adherence.isFullyCompletedToday) Icons.Rounded.CheckCircle else Icons.Rounded.Medication,
-                            contentDescription = null,
-                            tint = if (adherence.isFullyCompletedToday) maternal.successText else maternal.momAccent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    Image(
+                        painter = painterResource(id = R.drawable.illus_vitamins_mom),
+                        contentDescription = "Cuidado diario de Britney",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
                 }
                 Column {
                     Text(

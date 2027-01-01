@@ -12,11 +12,31 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.UUID
 
 /**
- * Cliente de integración oficial para la familia Gemini 3.8 / 3.6 Flash (Google AI Studio).
+ * Tipos de error tipados al invocar Gemini API para mostrar mensajes honestos y accionables.
+ */
+enum class GeminiErrorType {
+    AUTH_INVALID,
+    QUOTA_EXCEEDED,
+    MODEL_UNAVAILABLE,
+    NETWORK_TIMEOUT,
+    PARSE_ERROR,
+    UNKNOWN
+}
+
+class GeminiApiException(
+    val type: GeminiErrorType,
+    override val message: String,
+    val httpCode: Int = 0,
+    cause: Throwable? = null
+) : RuntimeException(message, cause)
+
+/**
+ * Cliente de integración oficial para la familia Gemini 3.8 / 3.6 / 2.5 Flash (Google AI Studio).
  * Utiliza Structured Outputs (JSON) y cadena de alta disponibilidad automática (Failover)
  * para extracción multimodal de productos, ingredientes, riesgos y balance de inventario.
  */
@@ -24,15 +44,16 @@ class GeminiClient(
     private val preferredModel: String = "gemini-3.8-flash"
 ) {
 
-    // Cadena de alta disponibilidad verificada en vivo ante picos de demanda (503/429)
+    // Cadena de alta disponibilidad verificada ante picos de demanda (503/429) o retiro de modelos
     private val modelChain = listOf(
         preferredModel,
         "gemini-3.6-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
+        "gemini-2.5-flash-lite",
         "gemini-flash-lite-latest",
         "gemini-flash-latest"
-    )
+    ).distinct()
 
     private fun getUrlForModel(model: String) =
         "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
@@ -40,7 +61,7 @@ class GeminiClient(
     /**
      * Limpia bloques Markdown (```json ... ```) y extrae de forma segura el objeto JSON principal.
      */
-    private fun extractCleanJsonObject(rawText: String): JSONObject {
+    internal fun extractCleanJsonObject(rawText: String): JSONObject {
         val trimmed = rawText.trim()
             .removePrefix("```json")
             .removePrefix("```JSON")
@@ -58,6 +79,40 @@ class GeminiClient(
     }
 
     /**
+     * Prueba rápida de conectividad y validez de la clave API en Ajustes.
+     * Retorna el nombre del primer modelo saludable que respondió.
+     */
+    suspend fun testConnection(apiKey: String): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val requestBody = JSONObject().apply {
+                put("contents", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("parts", JSONArray().apply {
+                            put(JSONObject().put("text", "Responde únicamente con la palabra: OK"))
+                        })
+                    })
+                })
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", 0.0)
+                    put("maxOutputTokens", 16)
+                })
+            }
+            val (_, usedModel) = executePostWithModel(requestBody.toString(), apiKey, isMultimodal = false)
+            Result.success(usedModel)
+        } catch (e: GeminiApiException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(
+                GeminiApiException(
+                    GeminiErrorType.UNKNOWN,
+                    e.localizedMessage ?: "Error desconocido al probar Gemini",
+                    cause = e
+                )
+            )
+        }
+    }
+
+    /**
      * Extrae información estructurada completa de un producto de bebé a partir de una foto en Base64.
      * Captura nombre, marca, modelo, ingredientes, riesgos/alérgenos, nivel de seguridad,
      * lugar de fabricación, vencimiento, paquetes, unidades, código de barras y compatibilidad para Venezuela.
@@ -66,18 +121,29 @@ class GeminiClient(
         base64Image: String,
         thumbnailBase64: String = "",
         mimeType: String = "image/jpeg",
-        apiKey: String
+        apiKey: String,
+        detectedBarcode: String = ""
     ): Result<BabyProduct> = withContext(Dispatchers.IO) {
         try {
+            val barcodeHint = if (detectedBarcode.isNotBlank()) {
+                "\n- PISTA DE CÓDIGO DE BARRAS LEÍDO POR ESCÁNER (ML Kit): \"$detectedBarcode\". Úsalo como verdad prioritaria en \"codigo_barra\" y para identificar la variante exacta (759 = Venezuela)."
+            } else ""
+
             val promptText = """
-                Eres un pediatra neonatólogo, dermatólogo infantil y asesor de compras para bebés acompañando a Edward (Papá) y Britney (Mamá) en Venezuela ante la llegada de su bebé varón.
-                Analiza con máxima precisión la fotografía del producto o su empaque (pañales, ropita, toallitas, champús, colonias, cortauñas, termómetro, cremas, teteros/biberones, medicinas, etc.).
+                Eres un pediatra neonatólogo, dermatólogo infantil y asesor de compras para bebés acompañando a Edward (Papá) y Britney (Mamá) en Venezuela ante la llegada de su hijo Ethan Eduardo.
+                Analiza con máxima precisión la fotografía del producto o su empaque (pañales, ropita, toallitas, champús, colonias, cortauñas, termómetro, cremas, teteros/biberones, medicinas, etc.).$barcodeHint
 
                 Pautas específicas:
-                - REGLA DE ORO DE VERACIDAD (CERO ALUCINACIÓN): NUNCA inventes o supongas ingredientes, lote, unidades o fecha de vencimiento que no estén 100% legibles en la imagen. Si un producto de higiene, salud, pañales o alimentación no muestra los ingredientes o la fecha de caducidad en esta cara frontal, deja "ingredientes_materiales": "", marca "informacion_incompleta": true, y en "que_falta" redacta: "Falta fotografiar el reverso o lateral del empaque para leer la tabla de ingredientes (en inglés o español) y la fecha de caducidad con exactitud."
+                - REGLA DE ORO DE VERACIDAD (CERO ALUCINACIÓN): NUNCA inventes o supongas ingredientes, lote, unidades o fecha de vencimiento que no estén 100% legibles en la imagen. Si un producto químico/cosmético/tópico (jabón, champú, crema, pomada, toallita, colonia, medicina, fórmula) no muestra los ingredientes o la fecha de caducidad en esta cara frontal, deja "ingredientes_materiales": "", marca "informacion_incompleta": true, y en "que_falta" redacta: "Falta fotografiar el reverso o lateral del empaque para leer la tabla de ingredientes (en inglés o español) y la fecha de caducidad con exactitud."
+                - ACCESORIOS FÍSICOS (MUY IMPORTANTE): Si el artículo es un accesorio físico o textil (termómetro, cortauñas, tijera, aspirador nasal, cepillo/peine, tetero/biberón, chupón, extractor, cuna, coche, pañalera, manta, ropa), NO lleva tabla de ingredientes INCI: marca "requiere_ingredientes_quimicos": false, "informacion_incompleta": false y "que_falta": "". Describe su material en "ingredientes_materiales" (ej: "Plástico libre de BPA / Silicón grado médico / Acero inoxidable").
+                - REGLA ESTRICTA DE UNIDADES VS PESO/VOLUMEN (CRÍTICO): NUNCA pongas gramos (g, gr), mililitros (ml, cc), onzas (oz), kilogramos (kg) o litros (L) en "unidades_por_paquete" ni en "unidades_totales".
+                  * Ejemplo 1: Una barra de jabón de 90g -> paquetes: 1, unidades_por_paquete: 1, unidades_totales: 1 (coloca "90g" en "modelo" o "talla_etapa").
+                  * Ejemplo 2: Un frasco de champú de 400ml -> paquetes: 1, unidades_por_paquete: 1, unidades_totales: 1.
+                  * Ejemplo 3: 1 paquete de 24 pañales -> paquetes: 1, unidades_por_paquete: 24, unidades_totales: 24.
+                  * Ejemplo 4: 1 paquete de 80 toallitas -> paquetes: 1, unidades_por_paquete: 80, unidades_totales: 80.
+                  * Ejemplo 5: Set de 7 bodies/semanario -> paquetes: 1, unidades_por_paquete: 7, unidades_totales: 7.
                 - INGREDIENTES EN INGLÉS / NOMENCLATURA INCI (CRUCIAL PARA JABONES, CHAMPÚS, CREMAS Y TOALLITAS): En la gran mayoría de jabones (en barra o líquidos), champús, geles de baño, cremas y lociones para bebés, la lista de ingredientes está obligatoriamente redactada en INGLÉS o bajo la norma internacional INCI (ej: 'INGREDIENTS: Sodium Palmate, Aqua, Glycerin, Sodium Palm Kernelate, Parfum, Titanium Dioxide, Tetrasodium EDTA...', o 'Water (Aqua), Cocamidopropyl Betaine, Sodium Cocoyl Isethionate, Stearic Acid...'). DEBES DETECTARLA Y EXTRAERLA OBLIGATORIAMENTE sin importar si está en INGLÉS, LATÍN, ESPAÑOL o bilingüe. Busca palabras clave: 'INGREDIENTS:', 'INGREDIENTES:', 'Aqua', 'Water', 'Sodium', 'Glycerin', 'Acid', 'Oil', 'Extract'. Transcribe todos los ingredientes en 'ingredientes_materiales'. En 'riesgos_advertencias', traduce y explica en español su función y perfil de seguridad pediátrica para recién nacidos (ej: 'Jabón vegetal neutro con glicerina hidratante. Libre de parabenos y sulfatos agresivos').
-                - En PAÑALES: En Venezuela se usan las tallas RN (Recién Nacido / hasta 4.5kg), P (Pequeño / 4-6kg), M (Mediano / 6-9.5kg), G (Grande / 9-12.5kg), XG, XXG. Si el paquete indica Etapa 1 asócialo a Talla P, Etapa 2 a Talla M, Etapa 3 a Talla G.
-                - En CONTEO: Identifica si viene por paquete (ej: 1 paquete de 24 pañales -> paquetes: 1, unidades_por_paquete: 24, unidades_totales: 24; toallitas de 80 unidades -> paquetes: 1, unidades_por_paquete: 80).
+                - En PAÑALES: En Venezuela se usan las tallas RN (Recién Nacido / hasta 4.5kg), P (Pequeño / 4-6kg), M (Mediano / 6-9.5kg), G (Grande / 9-12.5kg), XG, XXG. Si el empaque indica una talla explícita (ej. "Pequeño" / "P" o "Recién Nacido" / "RN"), prioriza esa talla sobre cualquier número de etapa impreso en el diseño del empaque.
                 - En ROPITA: Identifica talla (RN, 0-3M, 3-6M, etc.), tipo de tela (ej: 100% Algodón Pima) y analiza "edad_util": hasta qué edad en meses o peso estimado puede usarla el bebé antes de que le quede pequeña.
                 - En HIGIENE/SALUD:
                   * Colonias: Revisa si contiene alcohol (Alcohol Denat). Si tiene alcohol, marca CAUTION/WARNING (nunca aplicar directo a piel de RN). Si es base agua sin alcohol, marca SAFE.
@@ -85,18 +151,17 @@ class GeminiClient(
                   * Cortauñas/Tijeras: Indica si tiene puntas romas/redondeadas de seguridad para RN.
                   * Termómetro: Indica calibración y rango normal neonatal (36.5°C a 37.5°C axilar).
                 - En CÓDIGO DE BARRA Y VARIANTE: Si se aprecian los números bajo el código de barra (EAN-13 / UPC), extráelos. Indica si es variante para Venezuela (prefijo 759, texto en español venezolano, registro MPPS/SACS) o importado.
-                - INFORMACIÓN INCOMPLETA: Si es un cosmético, crema, champú o alimento y NO se aprecian los ingredientes o fecha de vencimiento en esta cara, indica "informacion_incompleta": true y explica qué cara falta fotografiar.
 
                 Devuelve únicamente un objeto JSON válido con las siguientes propiedades exactas:
                 1. "nombre": Nombre claro y descriptivo del producto.
                 2. "marca": Marca visible (ej: Pampers, Huggies, Carter's, Avent, Mustela, WaterWipes, Chicco, Johnson's).
-                3. "modelo": Línea o presentación específica que lo hace único (ej: Natural Care Puro y Natural, Hydra Bebé, Natural Response).
+                3. "modelo": Línea o presentación específica que lo hace único (incluye peso/volumen si aplica, ej: "Baby Skin 90g", "Hydra Bebé 300ml").
                 4. "categoria": Una de: CLOTHING, DIAPERS, WIPES_HYGIENE, FEEDING, CRIB_SLEEP, TRANSPORT, HEALTH, HOSPITAL_BAG.
                 5. "talla_etapa": Talla precisa (ej: RN, P, M, G, XG para pañales; RN, 0-3M, 3-6M para ropita).
-                6. "paquetes": Número de paquetes (entero, ej: 1).
-                7. "unidades_por_paquete": Cantidad de unidades dentro de cada paquete (entero, ej: 24 pañales, 80 toallitas, 1 frasco).
-                8. "unidades_totales": Total de unidades = paquetes * unidades_por_paquete (entero).
-                9. "ingredientes_materiales": Lista detallada de ingredientes químicos/activos o composición textil (ej: 100% Algodón Pima, óxido de zinc 40%, libre de BPA).
+                6. "paquetes": Número de paquetes físicos (entero, ej: 1).
+                7. "unidades_por_paquete": Cantidad de unidades DISCRETAS dentro de cada paquete (NUNCA gramos ni mililitros; entero, ej: 1 jabón, 1 frasco, 24 pañales, 80 toallitas).
+                8. "unidades_totales": Total de unidades discretas = paquetes * unidades_por_paquete (entero).
+                9. "ingredientes_materiales": Lista detallada de ingredientes químicos/activos o composición textil/material.
                 10. "riesgos_advertencias": Análisis de riesgos, fragancias, alcohol, parabenos, asfixia o "Sin riesgos detectados; fórmula hipoalergénica segura para recién nacidos".
                 11. "nivel_seguridad": "SAFE", "CAUTION" o "WARNING".
                 12. "fabricado_en": País de fabricación visible o "No especificado en cara visible".
@@ -104,10 +169,11 @@ class GeminiClient(
                 14. "codigo_barra": Dígitos del código de barra si son legibles, o "".
                 15. "variante_pais": Si es específico para Venezuela o importado (ej: "Variante Venezuela 🇻🇪", "Internacional").
                 16. "edad_util": Para ropita o accesorios, hasta qué edad/peso es útil (ej: "Útil hasta los 3 meses (~6 kg)").
-                17. "informacion_incompleta": true o false.
-                18. "que_falta": Explicación si falta foto de reverso/ingredientes, o "".
-                19. "opinion_consejo": Consejo cariñoso y clínico para Edward y Britney sobre su uso óptimo con su bebé.
-                20. "busqueda_catalogo": Término optimizado para buscar la foto limpia de catálogo en internet (ej: "Pampers Natural Care Talla P").
+                17. "requiere_ingredientes_quimicos": true si es cosmético/higiene/medicina/fórmula con ingredientes químicos; false si es accesorio físico o textil.
+                18. "informacion_incompleta": true o false.
+                19. "que_falta": Explicación si falta foto de reverso/ingredientes, o "".
+                20. "opinion_consejo": Consejo cariñoso y clínico para Edward y Britney sobre su uso óptimo con Ethan Eduardo.
+                21. "detalles": Breve nota útil adicional o "".
             """.trimIndent()
 
             val requestBody = JSONObject().apply {
@@ -133,15 +199,9 @@ class GeminiClient(
                 })
             }
 
-            val responseString = executePost(requestBody.toString(), apiKey)
+            val responseString = executePost(requestBody.toString(), apiKey, isMultimodal = true)
             val jsonResponse = JSONObject(responseString)
-            val rawTextContent = jsonResponse
-                .getJSONArray("candidates")
-                .getJSONObject(0)
-                .getJSONObject("content")
-                .getJSONArray("parts")
-                .getJSONObject(0)
-                .getString("text")
+            val rawTextContent = extractCandidateText(jsonResponse)
 
             val productJson = extractCleanJsonObject(rawTextContent)
 
@@ -159,7 +219,11 @@ class GeminiClient(
             val parsedUnitsPerPack = productJson.optInt("unidades_por_paquete", productJson.optInt("cantidad", 1)).coerceAtLeast(1)
             val parsedTotal = productJson.optInt("unidades_totales", parsedPacks * parsedUnitsPerPack).coerceAtLeast(1)
 
-            val isInfoMissing = productJson.optBoolean("informacion_incompleta", false)
+            val requiresChemical = productJson.optBoolean(
+                "requiere_ingredientes_quimicos",
+                resolvedCategory in listOf(ProductCategory.WIPES_HYGIENE, ProductCategory.HEALTH, ProductCategory.FEEDING)
+            )
+            val isInfoMissing = productJson.optBoolean("informacion_incompleta", false) && requiresChemical
             val missingPrompt = if (isInfoMissing) {
                 productJson.optString("que_falta", "No se observan los ingredientes o vencimiento en esta cara. Se sugiere fotografiar el reverso.")
             } else ""
@@ -183,15 +247,18 @@ class GeminiClient(
                 expirationDate = productJson.optString("fecha_vencimiento", productJson.optString("expirationDate", "N/A")),
                 photoBase64 = thumbnailBase64,
                 rawPhotoBase64 = thumbnailBase64,
-                barcode = productJson.optString("codigo_barra", ""),
+                barcode = productJson.optString("codigo_barra", "").ifBlank { detectedBarcode },
                 countryVariant = productJson.optString("variante_pais", ""),
                 usefulUntilAge = productJson.optString("edad_util", ""),
                 missingInfoPrompt = missingPrompt,
                 geminiOpinion = productJson.optString("opinion_consejo", productJson.optString("opinion", "")),
-                notes = productJson.optString("busqueda_catalogo", productJson.optString("detalles", ""))
+                notes = productJson.optString("detalles", ""),
+                requiresChemicalIngredients = requiresChemical
             )
 
             Result.success(product)
+        } catch (e: GeminiApiException) {
+            Result.failure(e)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -261,10 +328,9 @@ class GeminiClient(
                 })
             }
 
-            val responseString = executePost(requestBody.toString(), apiKey)
+            val responseString = executePost(requestBody.toString(), apiKey, isMultimodal = true)
             val jsonResponse = JSONObject(responseString)
-            val rawText = jsonResponse.getJSONArray("candidates").getJSONObject(0)
-                .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+            val rawText = extractCandidateText(jsonResponse)
 
             val extraJson = extractCleanJsonObject(rawText)
 
@@ -280,7 +346,7 @@ class GeminiClient(
             val isStillIncomplete = extraJson.optBoolean("informacion_incompleta", false)
             val whatIsMissing = if (isStillIncomplete) {
                 extraJson.optString("que_falta", "Se sugiere tomar otra foto con mayor acercamiento al lateral donde se aprecian los ingredientes.")
-            } else if (newIngredients.isBlank() && existingProduct.category in listOf(ProductCategory.WIPES_HYGIENE, ProductCategory.HEALTH, ProductCategory.FEEDING)) {
+            } else if (newIngredients.isBlank() && existingProduct.needsBackLabelIngredients()) {
                 "Aún no se detectaron los ingredientes en inglés o español. Toma otra foto más de cerca de la lista 'INGREDIENTS:'."
             } else ""
 
@@ -349,10 +415,9 @@ class GeminiClient(
                 })
             }
 
-            val responseString = executePost(requestBody.toString(), apiKey)
+            val responseString = executePost(requestBody.toString(), apiKey, isMultimodal = false)
             val jsonResponse = JSONObject(responseString)
-            val rawText = jsonResponse.getJSONArray("candidates").getJSONObject(0)
-                .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+            val rawText = extractCandidateText(jsonResponse)
 
             val productJson = extractCleanJsonObject(rawText)
 
@@ -430,13 +495,7 @@ class GeminiClient(
 
             val responseString = executePost(requestBody.toString(), apiKey)
             val jsonResponse = JSONObject(responseString)
-            val adviceText = jsonResponse
-                .getJSONArray("candidates")
-                .getJSONObject(0)
-                .getJSONObject("content")
-                .getJSONArray("parts")
-                .getJSONObject(0)
-                .getString("text")
+            val adviceText = extractCandidateText(jsonResponse)
 
             Result.success(adviceText.trim())
         } catch (e: Exception) {
@@ -481,13 +540,7 @@ class GeminiClient(
 
             val responseString = executePost(requestBody.toString(), apiKey)
             val jsonResponse = JSONObject(responseString)
-            val readingText = jsonResponse
-                .getJSONArray("candidates")
-                .getJSONObject(0)
-                .getJSONObject("content")
-                .getJSONArray("parts")
-                .getJSONObject(0)
-                .getString("text")
+            val readingText = extractCandidateText(jsonResponse)
 
             Result.success(readingText.trim())
         } catch (e: Exception) {
@@ -549,14 +602,9 @@ class GeminiClient(
                 })
             }
 
-            val responseString = executePost(requestBody.toString(), apiKey)
+            val responseString = executePost(requestBody.toString(), apiKey, isMultimodal = true)
             val root = JSONObject(responseString)
-            val candidates = root.optJSONArray("candidates")
-                ?: throw RuntimeException("Respuesta sin candidatos de Gemini")
-            val firstCandidate = candidates.getJSONObject(0)
-            val content = firstCandidate.getJSONObject("content")
-            val parts = content.getJSONArray("parts")
-            val text = parts.getJSONObject(0).getString("text")
+            val text = extractCandidateText(root)
 
             val json = extractCleanJsonObject(text)
 
@@ -584,9 +632,34 @@ class GeminiClient(
         }
     }
 
-    private fun executePost(jsonPayload: String, apiKey: String): String {
+    private fun executePost(
+        jsonPayload: String,
+        apiKey: String,
+        isMultimodal: Boolean = false
+    ): String = executePostWithModel(jsonPayload, apiKey, isMultimodal).first
+
+    private fun executePostWithModel(
+        jsonPayload: String,
+        apiKey: String,
+        isMultimodal: Boolean = false
+    ): Pair<String, String> {
         var lastException: Exception? = null
         val cleanKey = apiKey.trim()
+
+        if (cleanKey.isBlank()) {
+            throw GeminiApiException(
+                GeminiErrorType.AUTH_INVALID,
+                "Configura una clave API válida de Google AI Studio en Ajustes → Conexión con Gemini IA.",
+                httpCode = 401
+            )
+        }
+
+        // Si cambió la clave API, invalidar el modelo cacheado en sesión
+        val keyHash = cleanKey.hashCode()
+        if (stickyKeyHash != keyHash) {
+            stickyWorkingModel = null
+            stickyKeyHash = keyHash
+        }
 
         // Priorizar el último modelo saludable verificado en la sesión para respuesta instantánea (<2s)
         val sticky = stickyWorkingModel
@@ -597,13 +670,17 @@ class GeminiClient(
         }
 
         for ((index, model) in orderedModels.withIndex()) {
+            var connection: HttpURLConnection? = null
             try {
                 val url = URL("${getUrlForModel(model)}?key=$cleanKey")
-                val connection = (url.openConnection() as HttpURLConnection).apply {
+                connection = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 6000
-                    // Failover rápido en los primeros modelos si presentan congestión temporal
-                    readTimeout = if (index < orderedModels.lastIndex) 9000 else 16000
+                    connectTimeout = 8000
+                    readTimeout = if (isMultimodal) {
+                        if (index < orderedModels.lastIndex) 22000 else 28000
+                    } else {
+                        if (index < orderedModels.lastIndex) 12000 else 18000
+                    }
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("x-goog-api-key", cleanKey)
@@ -618,29 +695,75 @@ class GeminiClient(
                 val stream = if (responseCode in 200..299) {
                     connection.inputStream
                 } else {
-                    connection.errorStream ?: throw RuntimeException("HTTP Error $responseCode: ${connection.responseMessage}")
+                    connection.errorStream
                 }
 
-                val response = BufferedReader(InputStreamReader(stream, "UTF-8")).use { reader ->
-                    reader.readText()
+                val response = if (stream != null) {
+                    BufferedReader(InputStreamReader(stream, "UTF-8")).use { reader ->
+                        reader.readText()
+                    }
+                } else {
+                    connection.responseMessage ?: ""
                 }
-                connection.disconnect()
 
                 if (responseCode in 200..299) {
                     stickyWorkingModel = model
-                    return response
-                } else if (responseCode in listOf(404, 429, 500, 502, 503, 504)) {
-                    lastException = RuntimeException("Modelo $model con alta demanda ($responseCode)")
-                    continue
-                } else {
-                    throw RuntimeException("Gemini API Error ($responseCode): $response")
+                    return response to model
                 }
+
+                // Error de autenticación/clave borrada: abortar inmediatamente sin reintentar otros modelos
+                if (responseCode == 401 || responseCode == 403) {
+                    stickyWorkingModel = null
+                    throw GeminiApiException(
+                        GeminiErrorType.AUTH_INVALID,
+                        "La clave API de Gemini fue rechazada o su proyecto fue eliminado ($responseCode). Crea una clave gratis en aistudio.google.com/apikey y pégala en Ajustes.",
+                        httpCode = responseCode
+                    )
+                }
+
+                if (responseCode == 429) {
+                    lastException = GeminiApiException(
+                        GeminiErrorType.QUOTA_EXCEEDED,
+                        "Límite de uso alcanzado temporalmente en $model (429).",
+                        httpCode = 429
+                    )
+                    continue
+                }
+
+                if (responseCode in listOf(404, 500, 502, 503, 504)) {
+                    lastException = GeminiApiException(
+                        GeminiErrorType.MODEL_UNAVAILABLE,
+                        "Modelo $model no disponible temporalmente ($responseCode).",
+                        httpCode = responseCode
+                    )
+                    continue
+                }
+
+                throw GeminiApiException(
+                    GeminiErrorType.UNKNOWN,
+                    "Error de Gemini ($responseCode): ${response.take(180)}",
+                    httpCode = responseCode
+                )
+            } catch (e: GeminiApiException) {
+                if (e.type == GeminiErrorType.AUTH_INVALID) throw e
+                lastException = e
+            } catch (e: SocketTimeoutException) {
+                lastException = GeminiApiException(
+                    GeminiErrorType.NETWORK_TIMEOUT,
+                    "Tiempo de espera agotado conectando con $model. Verifica tu conexión.",
+                    cause = e
+                )
             } catch (e: Exception) {
                 lastException = e
+            } finally {
+                connection?.disconnect()
             }
         }
 
-        throw lastException ?: RuntimeException("No se pudo conectar con ningún modelo de Gemini.")
+        throw lastException ?: GeminiApiException(
+            GeminiErrorType.MODEL_UNAVAILABLE,
+            "No se pudo conectar con ningún modelo de Gemini."
+        )
     }
 
     /**
@@ -699,9 +822,7 @@ class GeminiClient(
 
             val responseString = executePost(requestBody.toString(), apiKey)
             val root = JSONObject(responseString)
-            val candidates = root.optJSONArray("candidates")
-                ?: throw RuntimeException("Respuesta vacía de Gemini")
-            val text = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+            val text = extractCandidateText(root)
             Result.success(text.trim())
         } catch (e: Exception) {
             Result.failure(e)
@@ -758,14 +879,9 @@ class GeminiClient(
                 })
             }
 
-            val responseString = executePost(requestBody.toString(), apiKey)
+            val responseString = executePost(requestBody.toString(), apiKey, isMultimodal = true)
             val root = JSONObject(responseString)
-            val candidates = root.optJSONArray("candidates")
-                ?: throw RuntimeException("Respuesta sin candidatos de Gemini")
-            val firstCandidate = candidates.getJSONObject(0)
-            val content = firstCandidate.getJSONObject("content")
-            val parts = content.getJSONArray("parts")
-            val text = parts.getJSONObject(0).getString("text")
+            val text = extractCandidateText(root)
 
             val json = extractCleanJsonObject(text)
 
@@ -825,19 +941,13 @@ class GeminiClient(
             }
             val response = executePost(jsonPayload.toString(), apiKey)
             val jsonObject = JSONObject(response)
-            val candidates = jsonObject.optJSONArray("candidates")
-            if (candidates != null && candidates.length() > 0) {
-                val firstCandidate = candidates.getJSONObject(0)
-                val content = firstCandidate.optJSONObject("content")
-                val parts = content?.optJSONArray("parts")
-                if (parts != null && parts.length() > 0) {
-                    val text = parts.getJSONObject(0).optString("text", "")
-                    if (text.isNotBlank()) {
-                        return@withContext Result.success(text)
-                    }
-                }
+            val text = extractCandidateText(jsonObject)
+            if (text.isNotBlank()) {
+                return@withContext Result.success(text.trim())
             }
-            Result.failure(Exception("Sin respuesta de Gemini"))
+            Result.failure(GeminiApiException(GeminiErrorType.PARSE_ERROR, "Sin respuesta textual de Gemini"))
+        } catch (e: GeminiApiException) {
+            Result.failure(e)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -846,6 +956,36 @@ class GeminiClient(
     companion object {
         @Volatile
         private var stickyWorkingModel: String? = null
+
+        @Volatile
+        private var stickyKeyHash: Int = 0
+
+        /**
+         * Extrae el texto final de respuesta omitiendo partes internas de razonamiento (`thought: true`).
+         */
+        internal fun extractCandidateText(root: JSONObject): String {
+            val candidates = root.optJSONArray("candidates")
+                ?: throw GeminiApiException(GeminiErrorType.PARSE_ERROR, "Respuesta sin candidatos de Gemini.")
+            if (candidates.length() == 0) {
+                throw GeminiApiException(GeminiErrorType.PARSE_ERROR, "Gemini devolvió una lista vacía de candidatos.")
+            }
+            val content = candidates.getJSONObject(0).optJSONObject("content")
+                ?: throw GeminiApiException(GeminiErrorType.PARSE_ERROR, "Respuesta sin contenido de Gemini.")
+            val parts = content.optJSONArray("parts")
+                ?: throw GeminiApiException(GeminiErrorType.PARSE_ERROR, "Respuesta sin partes de Gemini.")
+
+            val nonThoughtTexts = mutableListOf<String>()
+            for (i in 0 until parts.length()) {
+                val part = parts.optJSONObject(i) ?: continue
+                if (part.optBoolean("thought", false)) continue
+                val t = part.optString("text", "")
+                if (t.isNotBlank()) nonThoughtTexts.add(t)
+            }
+            if (nonThoughtTexts.isNotEmpty()) {
+                return nonThoughtTexts.joinToString("\n").trim()
+            }
+            throw GeminiApiException(GeminiErrorType.PARSE_ERROR, "Gemini no incluyó texto final en la respuesta.")
+        }
     }
 }
 

@@ -78,7 +78,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import com.example.llegadadelbebe.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -541,19 +544,32 @@ fun RadarQuotesTabContent(
                     .padding(bottom = 60.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("🛍️📍", fontSize = 44.sp)
-                    Spacer(modifier = Modifier.height(6.dp))
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color(0xFFFDFBF7),
+                        modifier = Modifier.size(148.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.illus_shopping_radar),
+                            contentDescription = "Canasta de compras del bebé",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    }
                     Text(
-                        text = "Aún no hay cotizaciones en este filtro",
+                        text = "Aún no hay cotizaciones aquí",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Toca '📷 Escanear Anaquel' en Mercafácil, Locatel u otra tienda para comparar con Farmatodo.",
+                        text = "Toca el botón + para escanear un hablador o registrar un precio y compararlo con Farmatodo.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 20.dp),
+                        modifier = Modifier.padding(horizontal = 24.dp),
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                 }

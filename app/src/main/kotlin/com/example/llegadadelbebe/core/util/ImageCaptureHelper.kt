@@ -122,6 +122,17 @@ object ImageCaptureHelper {
             thumbBitmap.compress(Bitmap.CompressFormat.JPEG, 68, thumbOut)
             val thumbBase64 = Base64.encodeToString(thumbOut.toByteArray(), Base64.NO_WRAP)
 
+            // Liberar bitmaps intermedios si no son la misma instancia devuelta (scaledBitmap = highResBitmap)
+            if (thumbBitmap !== highResBitmap && thumbBitmap !== orientedBitmap && thumbBitmap !== rawBitmap) {
+                thumbBitmap.recycle()
+            }
+            if (orientedBitmap !== highResBitmap && orientedBitmap !== rawBitmap) {
+                orientedBitmap.recycle()
+            }
+            if (rawBitmap !== highResBitmap) {
+                rawBitmap.recycle()
+            }
+
             ProcessedPhotoData(
                 highResBase64 = highResBase64,
                 thumbBase64 = thumbBase64,
@@ -171,7 +182,15 @@ object ImageCaptureHelper {
             val scaledBitmap = scaleBitmapDown(orientedBitmap, maxDimension)
             val out = ByteArrayOutputStream()
             scaledBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
-            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            if (scaledBitmap !== orientedBitmap && scaledBitmap !== rawBitmap) {
+                scaledBitmap.recycle()
+            }
+            if (orientedBitmap !== rawBitmap) {
+                orientedBitmap.recycle()
+            }
+            rawBitmap.recycle()
+            encoded
         } catch (_: Throwable) {
             null
         }

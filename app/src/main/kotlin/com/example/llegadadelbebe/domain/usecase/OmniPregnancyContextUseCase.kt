@@ -50,19 +50,32 @@ class OmniPregnancyContextUseCase(
             consumablesAudit.babySoaps,
             consumablesAudit.clothingRn,
             consumablesAudit.clothing0to3M,
-            consumablesAudit.giftedAudit
+            consumablesAudit.diaperCream,
+            consumablesAudit.healthKit,
+            consumablesAudit.feedingEssentials,
+            consumablesAudit.sleepEssentials,
+            consumablesAudit.transportEssentials
         )
 
-        // 1. Puntaje de Inventario (35% peso)
-        val totalRecommendedUnits = allCategories.sumOf { it.recommendedUnits }
-        val totalCurrentUnits = allCategories.sumOf { it.currentUnits.coerceAtMost(it.recommendedUnits) }
-        val inventoryScore = if (totalRecommendedUnits > 0) {
-            ((totalCurrentUnits.toDouble() / totalRecommendedUnits) * 100).toInt().coerceIn(0, 100)
+        // 1. Puntaje de Inventario balanceado (35% peso): promedio de cumplimiento por categoría (0..1)
+        // Evita que los pañales (cientos de unidades) dominen el 96% del puntaje.
+        val inventoryScore = if (allCategories.isNotEmpty()) {
+            val avgRatio = allCategories.map { cat ->
+                if (cat.recommendedUnits > 0) {
+                    (cat.currentUnits.toDouble() / cat.recommendedUnits.toDouble()).coerceIn(0.0, 1.0)
+                } else 1.0
+            }.average()
+            (avgRatio * 100.0).toInt().coerceIn(0, 100)
         } else 50
 
-        // 2. Puntaje de Maleta Clínica (25% peso) - 25 ítems estándar
-        val totalBagItems = 25
-        val checkedBagItems = checkedHospitalBagIds.size.coerceAtMost(totalBagItems)
+        // 2. Puntaje de Maleta Clínica dinámico (25% peso) basado en los ítems reales (22 ítems)
+        val validBagIds = consumablesAudit.hospitalBagSections.flatMap { sec -> sec.items.map { it.id } }.toSet()
+        val totalBagItems = validBagIds.size.coerceAtLeast(1)
+        val checkedBagItems = if (validBagIds.isNotEmpty()) {
+            checkedHospitalBagIds.intersect(validBagIds).size
+        } else {
+            checkedHospitalBagIds.size.coerceAtMost(totalBagItems)
+        }
         val hospitalBagScore = ((checkedBagItems.toDouble() / totalBagItems) * 100).toInt().coerceIn(0, 100)
 
         // 3. Puntaje de Vitaminas Prenatales (25% peso)

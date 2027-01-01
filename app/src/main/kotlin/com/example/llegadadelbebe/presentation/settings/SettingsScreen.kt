@@ -22,6 +22,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -29,12 +31,16 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import com.example.llegadadelbebe.core.ui.MaternalTopBar
+import com.example.llegadadelbebe.data.remote.GeminiClient
 import com.example.llegadadelbebe.ui.theme.LocalMaternalColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -50,6 +56,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,6 +81,8 @@ fun SettingsScreen(
     currentLmp: LocalDate,
     currentUser: String,
     currentThemeMode: String = com.example.llegadadelbebe.ui.theme.ThemeModes.SYSTEM,
+    currentGeminiApiKey: String = "",
+    onGeminiApiKeySaved: (String) -> Unit = {},
     onThemeModeChanged: (String) -> Unit = {},
     onSaveBabySettings: (name: String, lmp: LocalDate, user: String) -> Unit,
     onBack: () -> Unit
@@ -81,9 +91,15 @@ fun SettingsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val maternal = LocalMaternalColors.current
+    val geminiClient = remember { GeminiClient() }
     var name by remember { mutableStateOf(babyName.ifBlank { "Ethan Eduardo" }) }
     var lmpDate by remember { mutableStateOf(currentLmp) }
     var selectedUser by remember { mutableStateOf(currentUser.ifBlank { "Papá (Edward)" }) }
+    var apiKeyDraft by remember(currentGeminiApiKey) { mutableStateOf(currentGeminiApiKey) }
+    var showApiKeyText by remember { mutableStateOf(false) }
+    var isTestingGemini by remember { mutableStateOf(false) }
+    var geminiStatusMessage by remember { mutableStateOf<String?>(null) }
+    var geminiStatusSuccess by remember { mutableStateOf<Boolean?>(null) }
 
     var otaCheckStatus by remember { mutableStateOf("") }
     var isCheckingOta by remember { mutableStateOf(false) }
@@ -312,29 +328,135 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Estado de Conexión Automática (Google Sheets & Gemini)
+            // 3. Conexión real con Google Gemini IA y Sincronización
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                elevation = CardDefaults.cardElevation(defaultElevation = if (maternal.isDark) 0.dp else 1.5.dp)
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "🔒 Sincronización Automática y Caché Local",
+                        text = "✨ Conexión con Gemini IA",
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp,
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "Cada cambio se guarda al instante en la memoria interna del teléfono (Offline-First) y se sincroniza automáticamente con Google Sheets.",
+                        text = "Pega tu clave gratuita de Google AI Studio (empieza por AIza...) para activar el escáner de productos, recetas y recomendaciones. Se guarda solo en este teléfono.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = apiKeyDraft,
+                        onValueChange = {
+                            apiKeyDraft = it.trim()
+                            geminiStatusMessage = null
+                            geminiStatusSuccess = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Clave API de Gemini (AIza...)") },
+                        placeholder = { Text("Pega aquí tu clave de AI Studio") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        visualTransformation = if (showApiKeyText) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showApiKeyText = !showApiKeyText }) {
+                                Icon(
+                                    imageVector = if (showApiKeyText) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showApiKeyText) "Ocultar clave" else "Mostrar clave"
+                                )
+                            }
+                        }
+                    )
+
+                    val badgeStatusText = when (geminiStatusSuccess) {
+                        true -> "🟢 Conectada"
+                        false -> "🔴 Requiere nueva clave"
+                        null -> if (currentGeminiApiKey.isNotBlank()) "🟡 Guardada (sin probar)" else "⚪ Usando respaldo"
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         StatusChip(label = "Google Sheets", status = "🟢 Automático")
-                        StatusChip(label = "Gemini 3.8", status = "🟢 Cámara Activa")
+                        StatusChip(label = "Gemini IA", status = badgeStatusText)
+                    }
+
+                    if (!geminiStatusMessage.isNullOrBlank()) {
+                        val statusBg = if (geminiStatusSuccess == true) maternal.successBg else maternal.dangerBg
+                        val statusFg = if (geminiStatusSuccess == true) maternal.successText else maternal.dangerText
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = statusBg
+                        ) {
+                            Text(
+                                text = geminiStatusMessage ?: "",
+                                modifier = Modifier.padding(10.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = statusFg,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                val candidateKey = apiKeyDraft.trim()
+                                onGeminiApiKeySaved(candidateKey)
+                                isTestingGemini = true
+                                geminiStatusMessage = null
+                                coroutineScope.launch {
+                                    val keyToTest = candidateKey.ifBlank { SecureConfig.getGeminiApiKey() }
+                                    val testResult = geminiClient.testConnection(keyToTest)
+                                    isTestingGemini = false
+                                    if (testResult.isSuccess) {
+                                        val modelUsed = testResult.getOrNull() ?: "Gemini"
+                                        geminiStatusSuccess = true
+                                        geminiStatusMessage = "✅ ¡Conexión exitosa! Respondió el modelo: $modelUsed."
+                                    } else {
+                                        geminiStatusSuccess = false
+                                        geminiStatusMessage = testResult.exceptionOrNull()?.message
+                                            ?: "No se pudo verificar la clave API."
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            enabled = !isTestingGemini
+                        ) {
+                            if (isTestingGemini) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Text("Guardar y Probar Conexión", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        if (apiKeyDraft.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    apiKeyDraft = ""
+                                    onGeminiApiKeySaved("")
+                                    geminiStatusSuccess = null
+                                    geminiStatusMessage = "Se borró la clave personalizada en este teléfono."
+                                }
+                            ) {
+                                Text("Limpiar", fontSize = 12.sp)
+                            }
+                        }
                     }
                 }
             }

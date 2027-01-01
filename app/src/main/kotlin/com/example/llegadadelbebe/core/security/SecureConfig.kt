@@ -1,5 +1,6 @@
 package com.example.llegadadelbebe.core.security
 
+import com.example.llegadadelbebe.core.storage.LocalPreferences
 import java.util.Base64
 
 /**
@@ -31,12 +32,20 @@ object SecureConfig {
     }
 
     /**
-     * Retorna la clave API de Gemini descifrada en memoria y verificada.
+     * Retorna la clave API de Gemini descifrada de respaldo (puede haber expirado si el proyecto GCP se borró).
      */
     fun getGeminiApiKey(): String {
         val fallback = "AQ.Ab8RN6JqQRiHQCjey0DvehwhrAmWxs6JSKHDoc5vv2Coohcqkw"
         val decrypted = decrypt(ENCRYPTED_GEMINI_KEY, fallback)
-        return if (decrypted.startsWith("AQ.")) decrypted else fallback
+        return if (decrypted.startsWith("AQ.") || decrypted.startsWith("AIza")) decrypted else fallback
+    }
+
+    /**
+     * Resuelve la clave API activa priorizando la clave personalizada guardada en Ajustes.
+     */
+    fun resolveGeminiApiKey(localPreferences: LocalPreferences): String {
+        val custom = localPreferences.getCustomGeminiApiKey()
+        return if (custom.isNotBlank()) custom else getGeminiApiKey()
     }
 
     /**

@@ -1014,13 +1014,16 @@ private fun ZodiacCompactCard(
                 modifier = Modifier.weight(1f)
             ) {
                 Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(40.dp)
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFFFDFBF7),
+                    modifier = Modifier.size(54.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(text = zodiac.symbol, fontSize = 18.sp)
-                    }
+                    Image(
+                        painter = painterResource(id = R.drawable.illus_baby_constellation),
+                        contentDescription = "Constelación de $babyName",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
                 }
                 Column {
                     Text(

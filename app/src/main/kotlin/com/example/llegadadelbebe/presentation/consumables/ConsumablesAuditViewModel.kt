@@ -145,11 +145,12 @@ class ConsumablesAuditViewModel(
                 .ifBlank { "- Sin artículos marcados como pendientes." }
 
             val lmp = localPreferences?.getLmpDate() ?: com.example.llegadadelbebe.core.storage.LocalPreferences.DEFAULT_LMP_DATE
+            val babyName = localPreferences?.getBabyName() ?: com.example.llegadadelbebe.core.storage.LocalPreferences.DEFAULT_BABY_NAME
             val stats = com.example.llegadadelbebe.core.util.PregnancyCalculator.calculateFromLmp(lmp)
             val furFormatted = stats.lmpDate.format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))
 
             val summaryText = """
-                ESTADO GESTACIONAL DE EDWARD Y BRITNEY:
+                ESTADO GESTACIONAL DE EDWARD Y BRITNEY (Bebé: $babyName):
                 - Fecha de Última Regla (FUR / FUM): $furFormatted
                 - Semanas actuales: Semana ${stats.currentWeeks} + ${stats.currentDays} días (${if (stats.trimester == 1) "1er" else if (stats.trimester == 2) "2do" else "3er"} Trimestre)
                 - Días restantes para el parto: ${stats.daysRemaining} días
@@ -162,11 +163,18 @@ class ConsumablesAuditViewModel(
 
                 EVALUACIÓN DE METAS ESENCIALES:
                 - Pañales RN: ${currentSummary.diapersRn.currentUnits} uds (Meta: ${currentSummary.diapersRn.recommendedUnits})
-                - Pañales Talla 1: ${currentSummary.diapersSize1.currentUnits} uds (Meta: ${currentSummary.diapersSize1.recommendedUnits})
+                - Pañales Talla P: ${currentSummary.diapersSizeP.currentUnits} uds (Meta: ${currentSummary.diapersSizeP.recommendedUnits})
+                - Pañales Talla M: ${currentSummary.diapersSizeM.currentUnits} uds (Meta: ${currentSummary.diapersSizeM.recommendedUnits})
+                - Pañales Talla G: ${currentSummary.diapersSizeG.currentUnits} uds (Meta: ${currentSummary.diapersSizeG.recommendedUnits})
                 - Toallitas húmedas: ${currentSummary.wipes.currentUnits} paquetes (Meta: ${currentSummary.wipes.recommendedUnits})
                 - Jabón/Shampoo de bebé: ${currentSummary.babySoaps.currentUnits} frascos (Meta: ${currentSummary.babySoaps.recommendedUnits})
+                - Pomada antipañalitis: ${currentSummary.diaperCream?.currentUnits ?: 0} tubo(s) (Meta: ${currentSummary.diaperCream?.recommendedUnits ?: 1})
                 - Ropita RN: ${currentSummary.clothingRn.currentUnits} prendas (Meta: ${currentSummary.clothingRn.recommendedUnits})
                 - Ropita 0-3M: ${currentSummary.clothing0to3M.currentUnits} prendas (Meta: ${currentSummary.clothing0to3M.recommendedUnits})
+                - Kit de salud y aseo: ${currentSummary.healthKit?.currentUnits ?: 0} artículo(s) (Meta: ${currentSummary.healthKit?.recommendedUnits ?: 4})
+                - Alimentación y lactancia: ${currentSummary.feedingEssentials?.currentUnits ?: 0} artículo(s) (Meta: ${currentSummary.feedingEssentials?.recommendedUnits ?: 2})
+                - Cuna y descanso: ${currentSummary.sleepEssentials?.currentUnits ?: 0} artículo(s) (Meta: ${currentSummary.sleepEssentials?.recommendedUnits ?: 2})
+                - Paseo y transporte: ${currentSummary.transportEssentials?.currentUnits ?: 0} artículo(s) (Meta: ${currentSummary.transportEssentials?.recommendedUnits ?: 1})
             """.trimIndent()
 
             val result = geminiClient.getConsumablesAuditAdvice(summaryText, apiKey)

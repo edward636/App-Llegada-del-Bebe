@@ -1,6 +1,7 @@
 package com.example.llegadadelbebe.presentation.zodiac
 
 import com.example.llegadadelbebe.core.ui.FormattedMarkdownText
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,11 +51,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.llegadadelbebe.R
 import com.example.llegadadelbebe.domain.model.BabyProjectedChart
 import com.example.llegadadelbebe.domain.model.DayMoonProjection
 import com.example.llegadadelbebe.domain.model.FamilyElementalBalance
@@ -115,6 +119,21 @@ fun FamilySynastryScreen(
             }
 
             Spacer(modifier = Modifier.width(10.dp))
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFFDFBF7),
+                modifier = Modifier.size(40.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.illus_baby_constellation),
+                    contentDescription = "Constelación familiar",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(

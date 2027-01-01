@@ -1,0 +1,247 @@
+package com.example.llegadadelbebe
+
+import com.example.llegadadelbebe.data.remote.CatalogImageFetcher
+import com.example.llegadadelbebe.domain.model.BabyProduct
+import com.example.llegadadelbebe.domain.model.DiaperSizeTier
+import com.example.llegadadelbebe.domain.model.ProductCategory
+import com.example.llegadadelbebe.domain.model.ProductStatus
+import com.example.llegadadelbebe.domain.usecase.EvaluateConsumablesUseCase
+import com.example.llegadadelbebe.domain.usecase.OmniPregnancyContextUseCase
+import com.example.llegadadelbebe.presentation.inventory.InventoryViewModel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+
+class InventoryAndGeminiAuditTest {
+
+    private val auditUseCase = EvaluateConsumablesUseCase()
+    private val omniUseCase = OmniPregnancyContextUseCase(auditUseCase)
+
+    @Test
+    fun testClassifyDiaperSize_OkiEtapa2Pequeno_CountsOnlyInP() {
+        val oki = BabyProduct(
+            id = "d_oki",
+            name = "Pañales Oki Basic Etapa 2 Pequeño",
+            category = ProductCategory.DIAPERS,
+            stageSize = "P",
+            packageCount = 1,
+            unitsPerPackage = 20,
+            quantityCurrent = 20,
+            status = ProductStatus.PURCHASED
+        )
+        assertEquals(DiaperSizeTier.P, EvaluateConsumablesUseCase.classifyDiaperSize(oki))
+
+        val summary = auditUseCase.execute(listOf(oki))
+        assertEquals(20, summary.diapersSizeP.currentUnits)
+        assertEquals(0, summary.diapersSizeM.currentUnits)
+        assertEquals(0, summary.diapersSizeG.currentUnits)
+        assertEquals(20, summary.generalSummary?.totalDiaperUnits)
+        assertEquals(1, summary.generalSummary?.totalDiaperPackages)
+    }
+
+    @Test
+    fun testClassifyDiaperSize_WeightInKgDoesNotTriggerG_AndXgIncludedInTotal() {
+        val pWithWeight = BabyProduct(
+            id = "d_p_kg",
+            name = "Pañales Huggies Natural Care",
+            category = ProductCategory.DIAPERS,
+            stageSize = "P (4-6 kg)",
+            packageCount = 1,
+            unitsPerPackage = 30,
+            quantityCurrent = 30,
+            status = ProductStatus.PURCHASED
+        )
+        val xgDiaper = BabyProduct(
+            id = "d_xg",
+            name = "Pañales Pampers XG",
+            category = ProductCategory.DIAPERS,
+            stageSize = "XG",
+            packageCount = 2,
+            unitsPerPackage = 24,
+            quantityCurrent = 48,
+            status = ProductStatus.PURCHASED
+        )
+        assertEquals(DiaperSizeTier.P, EvaluateConsumablesUseCase.classifyDiaperSize(pWithWeight))
+        assertEquals(DiaperSizeTier.XG_PLUS, EvaluateConsumablesUseCase.classifyDiaperSize(xgDiaper))
+
+        val summary = auditUseCase.execute(listOf(pWithWeight, xgDiaper))
+        assertEquals(30, summary.diapersSizeP.currentUnits)
+        assertEquals(0, summary.diapersSizeG.currentUnits)
+        assertEquals(78, summary.generalSummary?.totalDiaperUnits)
+        assertEquals(3, summary.generalSummary?.totalDiaperPackages)
+        assertEquals(48, summary.generalSummary?.sizeXgPlus?.unitsCount)
+    }
+
+    @Test
+    fun testClothingRnAnd0to3_DoesNotDoubleCount() {
+        val semanario = BabyProduct(
+            id = "c_sem",
+            name = "Set Semanario de Ropa",
+            category = ProductCategory.CLOTHING,
+            stageSize = "RN / 0-3M",
+            packageCount = 1,
+            unitsPerPackage = 7,
+            quantityCurrent = 7,
+            status = ProductStatus.PURCHASED
+        )
+        val bodyRn = BabyProduct(
+            id = "c_rn",
+            name = "Body Algodón Recién Nacido",
+            category = ProductCategory.CLOTHING,
+            stageSize = "RN",
+            packageCount = 1,
+            unitsPerPackage = 3,
+            quantityCurrent = 3,
+            status = ProductStatus.PURCHASED
+        )
+
+        val summary = auditUseCase.execute(listOf(semanario, bodyRn))
+        assertEquals(3, summary.clothingRn.currentUnits)
+        assertEquals(7, summary.clothing0to3M.currentUnits)
+    }
+
+    @Test
+    fun testNewCategoriesAndHospitalBagAutoMatching() {
+        val products = listOf(
+            BabyProduct(id = "1", name = "Pañales RN Pampers", category = ProductCategory.DIAPERS, stageSize = "RN", packageCount = 1, unitsPerPackage = 36, quantityCurrent = 36),
+            BabyProduct(id = "2", name = "Toallitas Húmedas WaterWipes", category = ProductCategory.WIPES_HYGIENE, packageCount = 2, unitsPerPackage = 60, quantityCurrent = 120),
+            BabyProduct(id = "3", name = "Crema Cero Antipañalitis", category = ProductCategory.WIPES_HYGIENE, packageCount = 1, unitsPerPackage = 1, quantityCurrent = 1),
+            BabyProduct(id = "4", name = "Termómetro Digital Flexible", category = ProductCategory.HEALTH, packageCount = 1, unitsPerPackage = 1, quantityCurrent = 1, requiresChemicalIngredients = false),
+            BabyProduct(id = "5", name = "Tetero Philips Avent Anticólico", category = ProductCategory.FEEDING, packageCount = 1, unitsPerPackage = 1, quantityCurrent = 1, requiresChemicalIngredients = false),
+            BabyProduct(id = "6", name = "Frazada de Algodón Suave", category = ProductCategory.CRIB_SLEEP, packageCount = 1, unitsPerPackage = 1, quantityCurrent = 1),
+            BabyProduct(id = "7", name = "Silla Portabebé Auto", category = ProductCategory.TRANSPORT, packageCount = 1, unitsPerPackage = 1, quantityCurrent = 1)
+        )
+
+        val summary = auditUseCase.execute(products)
+        assertEquals(1, summary.diaperCream?.currentUnits)
+        assertEquals(1, summary.healthKit?.currentUnits)
+        assertEquals(1, summary.feedingEssentials?.currentUnits)
+        assertEquals(1, summary.sleepEssentials?.currentUnits)
+        assertEquals(1, summary.transportEssentials?.currentUnits)
+
+        assertTrue("b_diapers" in summary.inventoryMatchedBagItemIds)
+        assertTrue("b_wipes" in summary.inventoryMatchedBagItemIds)
+        assertTrue("b_cream" in summary.inventoryMatchedBagItemIds)
+        assertTrue("b_blankets" in summary.inventoryMatchedBagItemIds)
+    }
+
+    @Test
+    fun testOmniSnapshot_DynamicHospitalBagTotalIs22_AndBalancedScore() {
+        val snapshot = omniUseCase.computeSnapshot(
+            lmpDate = LocalDate.of(2026, 6, 5),
+            products = listOf(
+                BabyProduct(
+                    id = "d_rn",
+                    name = "Pañales RN",
+                    category = ProductCategory.DIAPERS,
+                    stageSize = "RN",
+                    packageCount = 4,
+                    unitsPerPackage = 35,
+                    quantityCurrent = 140
+                )
+            ),
+            medications = emptyList(),
+            quotes = emptyList(),
+            checkedHospitalBagIds = setOf("b_clothes", "b_diapers", "stale_removed_id"),
+            bcvRate = 886.22
+        )
+
+        assertEquals(22, snapshot.hospitalBagTotalCount)
+        assertEquals(2, snapshot.hospitalBagCheckedCount)
+        // Solo 1 de 13 categorías está cubierta al 100%, el score balanceado debe rondar ~8% (no 96%)
+        assertTrue("Score balanceado debe ser < 25%, fue ${snapshot.inventoryScorePercent}%", snapshot.inventoryScorePercent in 5..25)
+    }
+
+    @Test
+    fun testCatalogQuery_DoesNotDuplicateBrandName() {
+        val query = CatalogImageFetcher.buildCleanQuery(
+            name = "Huggies Natural Care",
+            brand = "Huggies",
+            model = "Recién Nacido"
+        )
+        assertEquals("Huggies Natural Care Recién Nacido producto empaque original", query)
+
+        val hinted = CatalogImageFetcher.buildCleanQuery(
+            name = "Pañales",
+            brand = "Pampers",
+            model = "RN",
+            searchHint = "Pampers Recien Nacido 36"
+        )
+        assertEquals("Pampers Recien Nacido 36", hinted)
+    }
+
+    @Test
+    fun testNeedsBackLabelIngredients_SkipsPhysicalAccessories() {
+        val thermometer = BabyProduct(
+            id = "h1",
+            name = "Termómetro Digital Pediátrico",
+            category = ProductCategory.HEALTH
+        )
+        val bottle = BabyProduct(
+            id = "f1",
+            name = "Tetero Philips Avent Natural",
+            category = ProductCategory.FEEDING
+        )
+        val soap = BabyProduct(
+            id = "w1",
+            name = "Jabón Líquido Baby Skin",
+            category = ProductCategory.WIPES_HYGIENE
+        )
+
+        assertFalse(thermometer.needsBackLabelIngredients())
+        assertFalse(bottle.needsBackLabelIngredients())
+        assertTrue(soap.needsBackLabelIngredients())
+    }
+
+    @Test
+    fun testFindExistingDuplicate_MatchesByBarcodeOrNormalizedName() {
+        val existing = listOf(
+            BabyProduct(
+                id = "ex1",
+                name = "Pañales Pampers Confort Sec",
+                brand = "Pampers",
+                stageSize = "P",
+                category = ProductCategory.DIAPERS,
+                barcode = "7591234567890"
+            ),
+            BabyProduct(
+                id = "ex2",
+                name = "Toallitas Húmedas Babysec",
+                brand = "Babysec",
+                stageSize = "Única",
+                category = ProductCategory.WIPES_HYGIENE
+            )
+        )
+
+        val sameBarcode = BabyProduct(
+            id = "cand1",
+            name = "Otro nombre",
+            category = ProductCategory.DIAPERS,
+            barcode = "7591234567890"
+        )
+        assertNotNull(InventoryViewModel.findExistingDuplicate(sameBarcode, existing))
+        assertEquals("ex1", InventoryViewModel.findExistingDuplicate(sameBarcode, existing)?.id)
+
+        val sameNameNormalized = BabyProduct(
+            id = "cand2",
+            name = "toallitas humedas babysec",
+            brand = "Babysec",
+            stageSize = "Unica",
+            category = ProductCategory.WIPES_HYGIENE
+        )
+        assertEquals("ex2", InventoryViewModel.findExistingDuplicate(sameNameNormalized, existing)?.id)
+
+        val differentSize = BabyProduct(
+            id = "cand3",
+            name = "Pañales Pampers Confort Sec",
+            brand = "Pampers",
+            stageSize = "M",
+            category = ProductCategory.DIAPERS
+        )
+        assertNull(InventoryViewModel.findExistingDuplicate(differentSize, existing))
+    }
+}

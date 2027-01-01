@@ -105,6 +105,7 @@ class LocalPreferences(context: Context) {
                     if (item.referencePriceSource.isNotBlank()) {
                         put("referencePriceSource", item.referencePriceSource)
                     }
+                    put("requiresChemicalIngredients", item.requiresChemicalIngredients)
                     put("updatedAt", item.updatedAt)
                 }
                 array.put(obj)
@@ -159,6 +160,7 @@ class LocalPreferences(context: Context) {
                             obj.optDouble("referencePriceUsd", 0.0).takeIf { it > 0.0 }
                         } else null,
                         referencePriceSource = obj.optString("referencePriceSource", ""),
+                        requiresChemicalIngredients = obj.optBoolean("requiresChemicalIngredients", true),
                         updatedAt = obj.optLong("updatedAt", 1000L)
                     )
                 )
@@ -745,6 +747,14 @@ class LocalPreferences(context: Context) {
         prefs.edit().putString(KEY_THEME_MODE, mode).apply()
     }
 
+    fun getCustomGeminiApiKey(): String {
+        return prefs.getString(KEY_CUSTOM_GEMINI_API_KEY, "")?.trim() ?: ""
+    }
+
+    fun saveCustomGeminiApiKey(apiKey: String) {
+        prefs.edit().putString(KEY_CUSTOM_GEMINI_API_KEY, apiKey.trim()).apply()
+    }
+
     // --- Notificaciones al Papá cuando Mamá toma vitaminas ---
     fun isDadNotifiedForDose(medId: String, dateStr: String, timeStr: String): Boolean {
         val key = "${KEY_NOTIFIED_DAD_DOSES}_${dateStr}"
@@ -814,5 +824,6 @@ class LocalPreferences(context: Context) {
         private const val KEY_NOTIFIED_DAD_DOSES = "notified_dad_doses_v1"
         private const val KEY_MED_ATTEMPT_PREFIX = "med_attempt_"
         private const val KEY_THEME_MODE = "app_theme_mode"
+        private const val KEY_CUSTOM_GEMINI_API_KEY = "custom_gemini_api_key"
     }
 }

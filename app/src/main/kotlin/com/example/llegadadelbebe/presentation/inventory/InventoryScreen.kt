@@ -152,10 +152,14 @@ fun InventoryScreen(
                         val variant = BarcodeHelper.resolveCountryVariant(barcode, current.manufacturedIn)
                         geminiProductToConfirm = current.copy(barcode = barcode, countryVariant = variant)
                     } else {
-                        viewModel.lookupBarcodeWithGemini(barcode, geminiApiKey) { lookedUp ->
+                        viewModel.lookupBarcodeWithGemini(
+                            barcode = barcode,
+                            apiKey = geminiApiKey,
+                            onError = { err -> cameraErrorMessage = err }
+                        ) { lookedUp ->
                             if (lookedUp != null) {
                                 geminiProductToConfirm = lookedUp
-                            } else {
+                            } else if (cameraErrorMessage.isBlank()) {
                                 cameraErrorMessage = "Código leído: $barcode. Ingresa el nombre para completar la ficha."
                             }
                         }
@@ -171,19 +175,24 @@ fun InventoryScreen(
                         base64Image = highRes,
                         existingProduct = current,
                         detectedBarcode = barcode,
-                        apiKey = geminiApiKey
+                        apiKey = geminiApiKey,
+                        onError = { err -> cameraErrorMessage = err }
                     ) { updated ->
                         multiPhotoAttemptCount++
                         val stillNeedsMore = updated.missingInfoPrompt.isNotBlank() ||
-                            (updated.category in listOf(ProductCategory.WIPES_HYGIENE, ProductCategory.HEALTH, ProductCategory.FEEDING) && updated.ingredients.isBlank() && multiPhotoAttemptCount < 6)
+                            (updated.needsBackLabelIngredients() && updated.ingredients.isBlank() && multiPhotoAttemptCount < 6)
                         if (stillNeedsMore) {
                             pendingProductMissingInfo = updated
                             geminiProductToConfirm = null
-                            cameraErrorMessage = "Foto $multiPhotoAttemptCount analizada: Aún no se detectaron todos los ingredientes o datos. Toma otra toma de cerca de la sección 'INGREDIENTS:'."
+                            if (cameraErrorMessage.isBlank()) {
+                                cameraErrorMessage = "Foto $multiPhotoAttemptCount analizada: Aún no se detectaron todos los ingredientes o datos. Toma otra toma de cerca de la sección 'INGREDIENTS:'."
+                            }
                         } else {
                             pendingProductMissingInfo = null
                             geminiProductToConfirm = updated
-                            cameraErrorMessage = "✅ ¡Foto $multiPhotoAttemptCount exitosa! Datos e ingredientes extraídos correctamente."
+                            if (cameraErrorMessage.isBlank()) {
+                                cameraErrorMessage = "✅ ¡Foto $multiPhotoAttemptCount exitosa! Datos e ingredientes extraídos correctamente."
+                            }
                         }
                     }
                 } else {
@@ -193,11 +202,12 @@ fun InventoryScreen(
                         base64Image = highRes,
                         thumbnailBase64 = thumb,
                         detectedBarcode = barcode,
-                        apiKey = geminiApiKey
+                        apiKey = geminiApiKey,
+                        onError = { err -> cameraErrorMessage = err }
                     ) { extracted ->
                         if (extracted != null) {
                             val needsBackPhoto = extracted.missingInfoPrompt.isNotBlank() ||
-                                (extracted.category in listOf(ProductCategory.WIPES_HYGIENE, ProductCategory.HEALTH, ProductCategory.FEEDING) && extracted.ingredients.isBlank())
+                                (extracted.needsBackLabelIngredients() && extracted.ingredients.isBlank())
                             if (needsBackPhoto) {
                                 pendingProductMissingInfo = extracted
                                 geminiProductToConfirm = null
@@ -205,7 +215,7 @@ fun InventoryScreen(
                                 pendingProductMissingInfo = null
                                 geminiProductToConfirm = extracted
                             }
-                        } else {
+                        } else if (cameraErrorMessage.isBlank()) {
                             cameraErrorMessage = "No se pudo extraer la información del producto. Intenta con más luz o usa registro manual."
                         }
                     }
@@ -486,7 +496,7 @@ fun InventoryScreen(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFFFFF3E0),
+                        color = maternal.warningBg,
                         modifier = Modifier.size(56.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -507,15 +517,15 @@ fun InventoryScreen(
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8E1)),
-                        border = BorderStroke(1.dp, Color(0xFFFFB300))
+                        colors = CardDefaults.cardColors(containerColor = maternal.warningBg),
+                        border = BorderStroke(1.dp, maternal.warningText.copy(alpha = 0.45f))
                     ) {
                         Text(
                             text = missingProduct.missingInfoPrompt.ifBlank {
                                 "Fotografía el reverso o lateral donde se aprecie la lista de ingredientes (en inglés INCI o español) o fecha de vencimiento."
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFE65100),
+                            color = maternal.warningText,
                             modifier = Modifier.padding(12.dp),
                             fontWeight = FontWeight.Medium
                         )
@@ -525,13 +535,13 @@ fun InventoryScreen(
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)),
-                        border = BorderStroke(1.dp, Color(0xFF90CAF9))
+                        colors = CardDefaults.cardColors(containerColor = maternal.infoBg),
+                        border = BorderStroke(1.dp, maternal.infoText.copy(alpha = 0.35f))
                     ) {
                         Text(
                             text = "💡 En jabones, champús y lociones los ingredientes suelen estar en inglés o norma INCI (ej: 'INGREDIENTS: Aqua, Glycerin, Sodium Palmate...'). Enfoca de cerca con buena luz sobre ese bloque de texto.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF0D47A1),
+                            color = maternal.infoText,
                             modifier = Modifier.padding(10.dp)
                         )
                     }
@@ -547,7 +557,7 @@ fun InventoryScreen(
                                 launchCameraSafe()
                             },
                             modifier = Modifier.size(48.dp),
-                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFF57F17))
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = maternal.warningText)
                         ) {
                             Text("📷", fontSize = 20.sp)
                         }
@@ -579,8 +589,27 @@ fun InventoryScreen(
 
     // Ventana de Confirmación tras tomar la foto
     geminiProductToConfirm?.let { product ->
+        val duplicateMatch = remember(product.id, product.barcode, product.name, product.brand, product.stageSize, products) {
+            viewModel.findDuplicate(product)
+        }
         ConfirmGeminiProductDialog(
             initialProduct = product,
+            duplicateProduct = duplicateMatch,
+            onMergeWithDuplicate = { existing, addedPacks, scanned ->
+                syncFeedbackMessage = "⏳ Sumando +$addedPacks paquete(s) a '${existing.name}'..."
+                syncFeedbackIsError = false
+                viewModel.mergeScannedPackages(existing, addedPacks, scanned, googleSheetUrl) { isSuccess ->
+                    syncFeedbackMessage = if (isSuccess) {
+                        "✅ Sumados +$addedPacks paquete(s) a '${existing.name}' en Google Sheets"
+                    } else {
+                        "💾 Sumados +$addedPacks paquete(s) a '${existing.name}' en memoria local"
+                    }
+                    syncFeedbackIsError = false
+                }
+                geminiProductToConfirm = null
+                pendingProductMissingInfo = null
+                isScanningBackPhoto = false
+            },
             onDismiss = {
                 geminiProductToConfirm = null
                 isScanningBackPhoto = false

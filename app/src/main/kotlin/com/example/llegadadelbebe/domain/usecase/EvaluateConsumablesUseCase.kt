@@ -4,6 +4,7 @@ import com.example.llegadadelbebe.domain.model.BabyProduct
 import com.example.llegadadelbebe.domain.model.ConsumableCategoryAudit
 import com.example.llegadadelbebe.domain.model.ConsumablesAuditSummary
 import com.example.llegadadelbebe.domain.model.DiaperSizeBreakdown
+import com.example.llegadadelbebe.domain.model.DiaperSizeTier
 import com.example.llegadadelbebe.domain.model.GeneralConsumablesSummary
 import com.example.llegadadelbebe.domain.model.HospitalBagCheckItem
 import com.example.llegadadelbebe.domain.model.HospitalBagSection
@@ -29,14 +30,18 @@ class EvaluateConsumablesUseCase {
 
     fun execute(products: List<BabyProduct>, geminiCustomAdvice: String = ""): ConsumablesAuditSummary {
         // Filtro de pañales que ya poseemos (excluyendo pendientes por comprar)
-        val diaperProducts = products.filter { it.category == ProductCategory.DIAPERS && it.status != ProductStatus.PENDING }
+        val ownedProducts = products.filter { it.status != ProductStatus.PENDING }
+        val diaperProducts = ownedProducts.filter { it.category == ProductCategory.DIAPERS }
+
+        // Clasificación determinista y mutuamente excluyente por talla (sin doble conteo ni falsos positivos por "kg")
+        val diapersByTier = diaperProducts.groupBy { classifyDiaperSize(it) }
+        val diapersRnItems = diapersByTier[DiaperSizeTier.RN].orEmpty()
+        val diapersPItems = diapersByTier[DiaperSizeTier.P].orEmpty()
+        val diapersMItems = diapersByTier[DiaperSizeTier.M].orEmpty()
+        val diapersGItems = diapersByTier[DiaperSizeTier.G].orEmpty()
+        val diapersXgItems = diapersByTier[DiaperSizeTier.XG_PLUS].orEmpty()
 
         // 1. Pañales Talla RN (Recién Nacido / hasta 4.5 kg)
-        val diapersRnItems = diaperProducts.filter {
-            it.stageSize.contains("RN", ignoreCase = true) ||
-            it.name.contains("RN", ignoreCase = true) ||
-            it.name.contains("Recién Nacido", ignoreCase = true)
-        }
         val diapersRnCount = diapersRnItems.sumOf { it.effectiveTotalUnits }
         val diapersRnPacks = diapersRnItems.sumOf { it.packageCount.coerceAtLeast(1) }
 
@@ -68,16 +73,6 @@ class EvaluateConsumablesUseCase {
         }
 
         // 2. Pañales Talla P (Pequeño / 4 a 6 kg / Etapa 1)
-        val diapersPItems = diaperProducts.filter {
-            (it.stageSize.contains("P", ignoreCase = true) ||
-             it.stageSize.contains("1") ||
-             it.stageSize.contains("pequeñ", ignoreCase = true) ||
-             it.name.contains("Talla P", ignoreCase = true) ||
-             it.name.contains("Etapa 1", ignoreCase = true)) &&
-            !it.stageSize.contains("RN", ignoreCase = true) &&
-            !it.name.contains("RN", ignoreCase = true) &&
-            !it.name.contains("Recién Nacido", ignoreCase = true)
-        }
         val diapersPCount = diapersPItems.sumOf { it.effectiveTotalUnits }
         val diapersPPacks = diapersPItems.sumOf { it.packageCount.coerceAtLeast(1) }
 
@@ -102,17 +97,6 @@ class EvaluateConsumablesUseCase {
         }
 
         // 3. Pañales Talla M (Mediano / 6 a 9.5 kg / Etapa 2)
-        val diapersMItems = diaperProducts.filter {
-            (it.stageSize.contains("M", ignoreCase = true) ||
-             it.stageSize.contains("2") ||
-             it.stageSize.contains("median", ignoreCase = true) ||
-             it.name.contains("Talla M", ignoreCase = true) ||
-             it.name.contains("Etapa 2", ignoreCase = true)) &&
-            !it.stageSize.contains("0-3", ignoreCase = true) &&
-            !it.stageSize.contains("3-6", ignoreCase = true) &&
-            !it.stageSize.contains("RN", ignoreCase = true) &&
-            !it.name.contains("RN", ignoreCase = true)
-        }
         val diapersMCount = diapersMItems.sumOf { it.effectiveTotalUnits }
         val diapersMPacks = diapersMItems.sumOf { it.packageCount.coerceAtLeast(1) }
 
@@ -137,14 +121,6 @@ class EvaluateConsumablesUseCase {
         }
 
         // 4. Pañales Talla G (Grande / 9 a 12.5 kg / Etapa 3)
-        val diapersGItems = diaperProducts.filter {
-            (it.stageSize.contains("G", ignoreCase = true) ||
-             it.stageSize.contains("3") ||
-             it.stageSize.contains("grand", ignoreCase = true) ||
-             it.name.contains("Talla G", ignoreCase = true) ||
-             it.name.contains("Etapa 3", ignoreCase = true)) &&
-            !it.stageSize.contains("XG", ignoreCase = true)
-        }
         val diapersGCount = diapersGItems.sumOf { it.effectiveTotalUnits }
         val diapersGPacks = diapersGItems.sumOf { it.packageCount.coerceAtLeast(1) }
 
@@ -156,6 +132,10 @@ class EvaluateConsumablesUseCase {
             status = if (diapersGCount > 0) StockStatus.OPTIMAL else StockStatus.COVERED,
             recommendationMessage = if (diapersGCount > 0) "¡Genial! Ya tienen reserva de Talla G (comprados o regalados) para cuando supere los 9 kg." else "Talla G es para más adelante (a partir del 5to-6to mes). ¡Ideal para pedir en baby shower!"
         )
+
+        // 4b. Pañales Talla XG / XXG (incluidos en el total consolidado)
+        val diapersXgCount = diapersXgItems.sumOf { it.effectiveTotalUnits }
+        val diapersXgPacks = diapersXgItems.sumOf { it.packageCount.coerceAtLeast(1) }
 
         // 5. Toallitas húmedas
         val wipesItems = products.filter {
@@ -214,10 +194,22 @@ class EvaluateConsumablesUseCase {
             )
         }
 
-        // 7. Ropita RN
-        val clothesRn = products
-            .filter { it.category == ProductCategory.CLOTHING && it.status != ProductStatus.PENDING && it.stageSize.contains("RN", ignoreCase = true) }
-            .sumOf { it.effectiveTotalUnits }
+        // 7 & 8. Ropita RN y 0-3M sin doble conteo (ej. "RN / 0-3M" cuenta una sola vez en 0-3M)
+        val ownedClothing = ownedProducts.filter { it.category == ProductCategory.CLOTHING }
+        var clothesRn = 0
+        var clothes0to3 = 0
+        ownedClothing.forEach { item ->
+            val sizeText = item.stageSize.ifBlank { item.name }
+            val is0to3 = sizeText.contains("0-3", ignoreCase = true) ||
+                Regex("\\b3\\s*M\\b", RegexOption.IGNORE_CASE).containsMatchIn(sizeText)
+            val isRn = sizeText.contains("RN", ignoreCase = true) ||
+                sizeText.contains("Recién Nacido", ignoreCase = true) ||
+                sizeText.contains("Recien Nacido", ignoreCase = true)
+            when {
+                is0to3 -> clothes0to3 += item.effectiveTotalUnits
+                isRn -> clothesRn += item.effectiveTotalUnits
+            }
+        }
 
         val clothingRnAudit = ConsumableCategoryAudit(
             categoryName = "Ropita Talla RN (0-1 Mes)",
@@ -228,11 +220,6 @@ class EvaluateConsumablesUseCase {
             recommendationMessage = if (clothesRn >= 6) "Suficiente para la clínica y las primeras 2 semanas." else "Recomendado tener 6 a 8 mudas en RN."
         )
 
-        // 8. Ropita 0-3M
-        val clothes0to3 = products
-            .filter { it.category == ProductCategory.CLOTHING && it.status != ProductStatus.PENDING && (it.stageSize.contains("0-3", ignoreCase = true) || it.stageSize.contains("3M", ignoreCase = true)) }
-            .sumOf { it.effectiveTotalUnits }
-
         val clothing0to3Audit = ConsumableCategoryAudit(
             categoryName = "Ropita Talla 0-3 Meses",
             detailLabel = "$clothes0to3 prendas registradas",
@@ -240,6 +227,98 @@ class EvaluateConsumablesUseCase {
             recommendedUnits = 12,
             status = if (clothes0to3 >= 10) StockStatus.OPTIMAL else StockStatus.DEFICIT,
             recommendationMessage = if (clothes0to3 >= 10) "Excelente guardarropa para el primer trimestre del niño." else "Recomendado acumular entre 10 y 12 bodies/pijamas."
+        )
+
+        // 8b. Pomada / Crema Protectora de Pañal
+        val creamItems = ownedProducts.filter { prod ->
+            val text = "${prod.name} ${prod.brand} ${prod.model}".lowercase()
+            prod.category in listOf(ProductCategory.WIPES_HYGIENE, ProductCategory.HEALTH) &&
+                (text.contains("crema cero") || text.contains("pomada") || text.contains("pañalitis") ||
+                 text.contains("panalitis") || text.contains("antipa") || text.contains("desitin") ||
+                 text.contains("óxido de zinc") || text.contains("oxido de zinc") || text.contains("crema protectora"))
+        }
+        val creamCount = creamItems.sumOf { it.packageCount.coerceAtLeast(1) }
+        val diaperCreamAudit = ConsumableCategoryAudit(
+            categoryName = "Pomada Protectora de Pañal",
+            detailLabel = "$creamCount tubo(s) / frasco(s)",
+            currentUnits = creamCount,
+            recommendedUnits = 1,
+            status = if (creamCount >= 1) StockStatus.OPTIMAL else StockStatus.DEFICIT,
+            recommendationMessage = if (creamCount >= 1) "Ya tienen pomada protectora para prevenir rozaduras desde la clínica." else "Agrega 1 tubo de crema antipañalitis con óxido de zinc para la clínica y casa."
+        )
+
+        // 8c. Kit de Salud y Aseo (termómetro, cortauñas, aspirador nasal, cepillo/peine)
+        val healthKitItems = ownedProducts.filter { prod ->
+            val text = "${prod.name} ${prod.model}".lowercase()
+            prod.category == ProductCategory.HEALTH ||
+                text.contains("termómetro") || text.contains("termometro") ||
+                text.contains("cortauñas") || text.contains("cortaunas") ||
+                text.contains("aspirador") || text.contains("cepillo") || text.contains("peine")
+        }
+        val healthKitCount = healthKitItems.size
+        val healthKitAudit = ConsumableCategoryAudit(
+            categoryName = "Kit de Salud y Cuidado Neonatal",
+            detailLabel = "$healthKitCount artículo(s) esenciales",
+            currentUnits = healthKitCount,
+            recommendedUnits = 4,
+            status = when {
+                healthKitCount >= 4 -> StockStatus.OPTIMAL
+                healthKitCount >= 2 -> StockStatus.COVERED
+                else -> StockStatus.DEFICIT
+            },
+            recommendationMessage = if (healthKitCount >= 4) {
+                "Botiquín neonatal bien equipado (termómetro, cortauñas, aspirador, cepillo)."
+            } else {
+                "Ideal reunir termómetro digital, cortauñas punta roma, aspirador nasal y cepillo suave."
+            }
+        )
+
+        // 8d. Alimentación y Lactancia (teteros, biberones, chupones, extractores)
+        val feedingItems = ownedProducts.filter { it.category == ProductCategory.FEEDING }
+        val feedingCount = feedingItems.size
+        val feedingAudit = ConsumableCategoryAudit(
+            categoryName = "Alimentación y Lactancia",
+            detailLabel = "$feedingCount artículo(s) listos",
+            currentUnits = feedingCount,
+            recommendedUnits = 2,
+            status = if (feedingCount >= 2) StockStatus.OPTIMAL else StockStatus.DEFICIT,
+            recommendationMessage = if (feedingCount >= 2) {
+                "Cuentan con apoyo de alimentación/biberones listo para Ethan Eduardo."
+            } else {
+                "Tener al menos 2 teteros anticólicos o accesorios básicos de lactancia da tranquilidad."
+            }
+        )
+
+        // 8e. Cuna y Descanso Seguro
+        val sleepItems = ownedProducts.filter { it.category == ProductCategory.CRIB_SLEEP }
+        val sleepCount = sleepItems.size
+        val sleepAudit = ConsumableCategoryAudit(
+            categoryName = "Cuna, Nido y Descanso",
+            detailLabel = "$sleepCount artículo(s) registrados",
+            currentUnits = sleepCount,
+            recommendedUnits = 2,
+            status = if (sleepCount >= 2) StockStatus.OPTIMAL else StockStatus.DEFICIT,
+            recommendationMessage = if (sleepCount >= 2) {
+                "Espacio de sueño acolchado y frazadas/nido en marcha para las noches en casa."
+            } else {
+                "Aseguren superficie firme de descanso y 2 sábanas o frazadas de algodón."
+            }
+        )
+
+        // 8f. Paseo y Transporte
+        val transportItems = ownedProducts.filter { it.category == ProductCategory.TRANSPORT }
+        val transportCount = transportItems.size
+        val transportAudit = ConsumableCategoryAudit(
+            categoryName = "Paseo y Transporte Seguro",
+            detailLabel = "$transportCount artículo(s) registrados",
+            currentUnits = transportCount,
+            recommendedUnits = 1,
+            status = if (transportCount >= 1) StockStatus.OPTIMAL else StockStatus.DEFICIT,
+            recommendationMessage = if (transportCount >= 1) {
+                "Ya tienen artículo clave de traslado/paseo para el regreso a casa."
+            } else {
+                "Recuerden planificar portabebé/silla de auto homologada para el alta clínica."
+            }
         )
 
         // 9. Artículos Regalados / Baby Shower
@@ -256,9 +335,20 @@ class EvaluateConsumablesUseCase {
             )
         } else null
 
-        // Desglose consolidado para "Generalizar todo en Qué Tenemos"
-        val totalDiapersPacks = diapersRnPacks + diapersPPacks + diapersMPacks + diapersGPacks
-        val totalDiapersUnits = diapersRnCount + diapersPCount + diapersMCount + diapersGCount
+        // Desglose consolidado para "Generalizar todo en Qué Tenemos" (incluyendo XG/XXG si existen)
+        val totalDiapersPacks = diapersRnPacks + diapersPPacks + diapersMPacks + diapersGPacks + diapersXgPacks
+        val totalDiapersUnits = diapersRnCount + diapersPCount + diapersMCount + diapersGCount + diapersXgCount
+        val xgBreakdown = if (diapersXgCount > 0) {
+            DiaperSizeBreakdown(
+                sizeLabel = "Talla XG / XXG",
+                weightRange = "Más de 12 kg (reserva futura)",
+                packagesCount = diapersXgPacks,
+                unitsCount = diapersXgCount,
+                recommendedMaxUnits = 120,
+                status = StockStatus.OPTIMAL,
+                pediatricNote = "Reserva a largo plazo guardada cerrada en casa."
+            )
+        } else null
 
         val generalSummary = GeneralConsumablesSummary(
             totalDiaperPackages = totalDiapersPacks,
@@ -300,7 +390,8 @@ class EvaluateConsumablesUseCase {
                 pediatricNote = "Reserva a largo plazo. Ideal para pedir en Baby Shower sin abrir empaques."
             ),
             totalWipesPackages = wipesPacks,
-            totalWipesUnits = wipesTotalUnits
+            totalWipesUnits = wipesTotalUnits,
+            sizeXgPlus = xgBreakdown
         )
 
         // Secciones completas para el Bolsito del Día del Parto (Maleta Clínica)
@@ -353,6 +444,27 @@ class EvaluateConsumablesUseCase {
             )
         )
 
+        // Coincidencia automática de ítems del bolso del bebé que ya existen en el inventario de casa
+        val matchedBagIds = buildSet {
+            if (clothesRn + clothes0to3 >= 4) add("b_clothes")
+            if (diapersRnCount > 0) add("b_diapers")
+            if (wipesPacks > 0) add("b_wipes")
+            if (creamCount > 0) add("b_cream")
+            val ownedTextAll = ownedProducts.map { "${it.name} ${it.model}".lowercase() }
+            if (ownedTextAll.any { it.contains("manta") || it.contains("frazada") || it.contains("arrullo") || it.contains("cobija") }) {
+                add("b_blankets")
+            }
+            if (ownedTextAll.any { it.contains("toalla") && !it.contains("toallita") && !it.contains("húmeda") && !it.contains("humeda") }) {
+                add("b_towel")
+            }
+            if (ownedTextAll.any { it.contains("babita") || it.contains("pañito") || it.contains("panito") || it.contains("muselina") }) {
+                add("b_burp")
+            }
+            if (ownedTextAll.any { it.contains("gasa") || it.contains("cordón") || it.contains("cordon") || it.contains("antiséptico") || it.contains("antiseptico") }) {
+                add("b_cord")
+            }
+        }
+
         return ConsumablesAuditSummary(
             diapersRn = diapersRnAudit,
             diapersSizeP = diapersPAudit,
@@ -365,7 +477,45 @@ class EvaluateConsumablesUseCase {
             giftedAudit = giftedAudit,
             geminiSmartAdvice = geminiCustomAdvice,
             generalSummary = generalSummary,
-            hospitalBagSections = hospitalBagSections
+            hospitalBagSections = hospitalBagSections,
+            diaperCream = diaperCreamAudit,
+            healthKit = healthKitAudit,
+            feedingEssentials = feedingAudit,
+            sleepEssentials = sleepAudit,
+            transportEssentials = transportAudit,
+            inventoryMatchedBagItemIds = matchedBagIds
         )
+    }
+
+    companion object {
+        /**
+         * Clasifica un pañal en una única talla sin solapamiento:
+         * - Elimina expresiones de peso ("4-6 kg", "9kg") para que "kg" jamás dispare Talla G.
+         * - Prioriza los tokens explícitos en `stageSize` antes de revisar `name` (ej. "Etapa 2 Pequeño" con stageSize="P" -> P).
+         */
+        fun classifyDiaperSize(product: BabyProduct): DiaperSizeTier {
+            fun stripWeights(raw: String): String = raw
+                .replace(Regex("\\d+(\\.\\d+)?\\s*[-a–]\\s*\\d+(\\.\\d+)?\\s*k?g\\b", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("\\d+(\\.\\d+)?\\s*k?g\\b", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("\\d+(\\.\\d+)?\\s*lbs?\\b", RegexOption.IGNORE_CASE), " ")
+
+            fun matchTier(text: String): DiaperSizeTier? {
+                val cleaned = stripWeights(text).trim()
+                if (cleaned.isBlank()) return null
+                return when {
+                    Regex("\\b(XXG|XXL|XG|XL)\\b", RegexOption.IGNORE_CASE).containsMatchIn(cleaned) -> DiaperSizeTier.XG_PLUS
+                    Regex("\\bRN\\b|reci[eé]n\\s*nacido|newborn", RegexOption.IGNORE_CASE).containsMatchIn(cleaned) -> DiaperSizeTier.RN
+                    Regex("\\bP\\b|peque[nñ]|etapa\\s*1\\b|stage\\s*1\\b", RegexOption.IGNORE_CASE).containsMatchIn(cleaned) || cleaned == "1" -> DiaperSizeTier.P
+                    Regex("\\bM\\b|median|etapa\\s*2\\b|stage\\s*2\\b", RegexOption.IGNORE_CASE).containsMatchIn(cleaned) || cleaned == "2" -> DiaperSizeTier.M
+                    Regex("\\bG\\b|grand|etapa\\s*3\\b|stage\\s*3\\b", RegexOption.IGNORE_CASE).containsMatchIn(cleaned) || cleaned == "3" -> DiaperSizeTier.G
+                    else -> null
+                }
+            }
+
+            return matchTier(product.stageSize)
+                ?: matchTier(product.name)
+                ?: matchTier(product.model)
+                ?: DiaperSizeTier.P
+        }
     }
 }

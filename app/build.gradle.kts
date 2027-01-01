@@ -11,8 +11,8 @@ android {
     applicationId = "com.example.llegadadelbebe"
     minSdk = 26
     targetSdk = 36
-    versionCode = 30
-    versionName = "1.7.0"
+    versionCode = 31
+    versionName = "1.7.1"
   }
 
   buildTypes {

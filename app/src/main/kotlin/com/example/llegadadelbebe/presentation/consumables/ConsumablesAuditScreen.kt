@@ -1,6 +1,7 @@
 package com.example.llegadadelbebe.presentation.consumables
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,12 +46,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.llegadadelbebe.R
 import com.example.llegadadelbebe.core.ui.FormattedMarkdownText
 import com.example.llegadadelbebe.core.storage.LocalPreferences
 import com.example.llegadadelbebe.domain.model.BabyProduct
@@ -172,6 +176,7 @@ fun ConsumablesAuditScreen(
                     HospitalBagSectionView(
                         sections = summary.hospitalBagSections,
                         checkedItemIds = checkedHospitalBagItemIds,
+                        inventoryMatchedItemIds = summary.inventoryMatchedBagItemIds,
                         onToggleItem = { itemId ->
                             viewModel.toggleBagItem(itemId)
                         }
@@ -283,6 +288,7 @@ fun GeneralConsumablesSummaryCard(general: GeneralConsumablesSummary) {
                 DiaperSizeMiniRow(general.sizeP)
                 DiaperSizeMiniRow(general.sizeM)
                 DiaperSizeMiniRow(general.sizeG)
+                general.sizeXgPlus?.let { DiaperSizeMiniRow(it) }
             }
 
             // Toallitas húmedas
@@ -369,6 +375,7 @@ fun HomeArrivalSection(
     ownedProducts: List<BabyProduct>,
     missingProducts: List<BabyProduct>
 ) {
+    val maternal = LocalMaternalColors.current
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Tarjeta de Guía Pediátrica de Pañales para no comprar de más
         PediatricDiaperGuidanceCard()
@@ -384,15 +391,27 @@ fun HomeArrivalSection(
         AuditItemCard(summary.diapersSizeP)
         AuditItemCard(summary.wipes)
         AuditItemCard(summary.babySoaps)
+        summary.diaperCream?.let { AuditItemCard(it) }
         AuditItemCard(summary.clothingRn)
         AuditItemCard(summary.clothing0to3M)
+
+        Text(
+            text = "🩺 Cuidado, Alimentación y Espacio de Ethan:",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+        summary.healthKit?.let { AuditItemCard(it) }
+        summary.feedingEssentials?.let { AuditItemCard(it) }
+        summary.sleepEssentials?.let { AuditItemCard(it) }
+        summary.transportEssentials?.let { AuditItemCard(it) }
 
         if (missingProducts.isNotEmpty()) {
             Text(
                 text = "🛒 Artículos esenciales pendientes por adquirir:",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFFC62828)
+                color = maternal.dangerText
             )
             missingProducts.forEach { prod ->
                 InventoryBalanceProductRow(product = prod, isMissingView = true)
@@ -404,7 +423,7 @@ fun HomeArrivalSection(
                 text = "✅ Artículos que ya tenemos listos en casa:",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF2E7D32)
+                color = maternal.successText
             )
             ownedProducts.take(8).forEach { prod ->
                 InventoryBalanceProductRow(product = prod, isMissingView = false)
@@ -418,11 +437,12 @@ fun HomeArrivalSection(
  */
 @Composable
 fun PediatricDiaperGuidanceCard() {
+    val maternal = LocalMaternalColors.current
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9)),
-        border = BorderStroke(1.dp, Color(0xFF81C784))
+        colors = CardDefaults.cardColors(containerColor = maternal.successBg),
+        border = BorderStroke(1.dp, maternal.successBorder)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -432,18 +452,18 @@ fun PediatricDiaperGuidanceCard() {
                     text = "Investigación Pediátrica: ¿Cuánto comprar para no perder pañales?",
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
-                    color = Color(0xFF2E7D32)
+                    color = maternal.successText
                 )
             }
             Text(
                 text = "• Talla RN (0 a 4.5 kg): El bebé usa de 8 a 10 pañales/día. Crecen muy rápido (~25g al día) y esta talla dura solo 2 a 4 semanas. Meta recomendada: 140 a 160 pañales (máximo 180). ¡No compres de más!",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF1B5E20)
+                color = MaterialTheme.colorScheme.onSurface
             )
             Text(
                 text = "• Talla P (4 a 6 kg / Etapa 1): Se usa del mes 1 al 2 (~7-9 pañales/día). Meta: 200 a 240 unidades. Es una compra segura que se aprovechará completamente.",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF1B5E20)
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
     }
@@ -456,8 +476,10 @@ fun PediatricDiaperGuidanceCard() {
 fun HospitalBagSectionView(
     sections: List<HospitalBagSection>,
     checkedItemIds: Set<String>,
+    inventoryMatchedItemIds: Set<String> = emptySet(),
     onToggleItem: (String) -> Unit
 ) {
+    val maternal = LocalMaternalColors.current
     val totalItems = sections.sumOf { it.items.size }
     val packedCount = sections.sumOf { sec -> sec.items.count { checkedItemIds.contains(it.id) } }
     val progress = if (totalItems > 0) packedCount.toFloat() / totalItems.toFloat() else 0f
@@ -465,18 +487,37 @@ fun HospitalBagSectionView(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = if (maternal.isDark) 0.dp else 1.5.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFFFDFBF7),
+                    modifier = Modifier.size(72.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.illus_hospital_bag),
+                        contentDescription = "Maleta de la clínica",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "🏥 Maleta de la Clínica (Semana 34+)",
+                        text = "🏥 Maleta de la Clínica",
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
                         color = MaterialTheme.colorScheme.primary
@@ -485,24 +526,23 @@ fun HospitalBagSectionView(
                         text = "$packedCount de $totalItems empacados (${(progress * 100).toInt()}%)",
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
-                        color = if (progress >= 1f) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary
+                        color = if (progress >= 1f) maternal.successText else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = if (progress >= 1f) maternal.successText else MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                    Text(
+                        text = "Toca cada artículo al guardarlo. Los marcados 'Ya en casa' fueron detectados en tu inventario.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp)),
-                    color = if (progress >= 1f) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant
-                )
-                Text(
-                    text = "Toca cada artículo para marcarlo como empacado. Se guarda automáticamente en tu teléfono.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
 
@@ -511,7 +551,8 @@ fun HospitalBagSectionView(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                elevation = CardDefaults.cardElevation(defaultElevation = if (maternal.isDark) 0.dp else 1.dp)
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -535,6 +576,7 @@ fun HospitalBagSectionView(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         section.items.forEach { item ->
                             val isChecked = checkedItemIds.contains(item.id)
+                            val isInInventory = inventoryMatchedItemIds.contains(item.id)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -546,16 +588,36 @@ fun HospitalBagSectionView(
                                 Checkbox(
                                     checked = isChecked,
                                     onCheckedChange = { onToggleItem(item.id) },
-                                    colors = CheckboxDefaults.colors(checkedColor = Color(0xFF2E7D32))
+                                    colors = CheckboxDefaults.colors(checkedColor = maternal.successText)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (isChecked) FontWeight.Normal else FontWeight.Bold,
-                                        color = if (isChecked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isChecked) FontWeight.Normal else FontWeight.Bold,
+                                            color = if (isChecked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (isInInventory && !isChecked) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = maternal.infoBg
+                                            ) {
+                                                Text(
+                                                    text = "Ya en casa",
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = maternal.infoText
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
                                         text = "${item.subtitle} • Sugerido: ${item.quantityGuideline}",
                                         style = MaterialTheme.typography.labelSmall,
@@ -579,12 +641,13 @@ fun PostBirthSection(
     summary: ConsumablesAuditSummary,
     products: List<BabyProduct>
 ) {
+    val maternal = LocalMaternalColors.current
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)),
-            border = BorderStroke(1.dp, Color(0xFFFFB74D))
+            colors = CardDefaults.cardColors(containerColor = maternal.warningBg),
+            border = BorderStroke(1.dp, maternal.warningBorder)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -594,18 +657,18 @@ fun PostBirthSection(
                         text = "Estrategia para después del 2do mes del bebé",
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
-                        color = Color(0xFFE65100)
+                        color = maternal.warningText
                     )
                 }
                 Text(
                     text = "• Talla M (6 a 9.5 kg): Es la talla más duradera del primer año (desde los 3 hasta los 6-7 meses). Pueden aprovechar ofertas y pedir en Baby Shower.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFBF360C)
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = "• Talla G (9 a 12.5 kg): Se usa a partir del 6to mes. No abran paquetes con anticipación para poder cambiarlos si el bebé tiene contextura diferente.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFBF360C)
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
         }
@@ -649,14 +712,16 @@ fun InventoryBalanceProductRow(
     product: BabyProduct,
     isMissingView: Boolean
 ) {
-    val missingCount = (product.quantityTarget - product.quantityCurrent).coerceAtLeast(0)
-    val accentColor = if (isMissingView) Color(0xFFC62828) else Color(0xFF2E7D32)
+    val maternal = LocalMaternalColors.current
+    val accentColor = if (isMissingView) maternal.dangerText else maternal.successText
+    val badgeBg = if (isMissingView) maternal.dangerBg else maternal.successBg
 
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (maternal.isDark) 0.dp else 1.dp)
     ) {
         Row(
             modifier = Modifier
@@ -688,7 +753,7 @@ fun InventoryBalanceProductRow(
 
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = accentColor.copy(alpha = 0.12f)
+                color = badgeBg
             ) {
                 Text(
                     text = if (isMissingView) {
@@ -708,16 +773,30 @@ fun InventoryBalanceProductRow(
 
 @Composable
 fun AuditItemCard(item: ConsumableCategoryAudit) {
+    val maternal = LocalMaternalColors.current
     val missingUnits = (item.recommendedUnits - item.currentUnits).coerceAtLeast(0)
     val progress = if (item.recommendedUnits > 0) {
         (item.currentUnits.toFloat() / item.recommendedUnits.toFloat()).coerceIn(0f, 1f)
     } else 1f
+    val statusColor = when (item.status) {
+        StockStatus.OPTIMAL -> maternal.successText
+        StockStatus.DEFICIT -> maternal.dangerText
+        StockStatus.EXCESS_WARNING -> maternal.warningText
+        StockStatus.COVERED -> maternal.infoText
+    }
+    val statusBg = when (item.status) {
+        StockStatus.OPTIMAL -> maternal.successBg
+        StockStatus.DEFICIT -> maternal.dangerBg
+        StockStatus.EXCESS_WARNING -> maternal.warningBg
+        StockStatus.COVERED -> maternal.infoBg
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (maternal.isDark) 0.dp else 1.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -734,12 +813,12 @@ fun AuditItemCard(item: ConsumableCategoryAudit) {
                 )
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = Color(item.status.badgeColorHex)
+                    color = statusBg
                 ) {
                     Text(
                         text = if (missingUnits > 0) "Faltan $missingUnits uds" else item.status.label,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        color = Color.White,
+                        color = statusColor,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -761,7 +840,7 @@ fun AuditItemCard(item: ConsumableCategoryAudit) {
                     .fillMaxWidth()
                     .height(6.dp)
                     .clip(RoundedCornerShape(3.dp)),
-                color = Color(item.status.badgeColorHex),
+                color = statusColor,
                 trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
 
