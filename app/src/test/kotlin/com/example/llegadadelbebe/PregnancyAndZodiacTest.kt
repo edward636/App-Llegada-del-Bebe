@@ -102,10 +102,8 @@ class PregnancyAndZodiacTest {
 
     @Test
     fun testSecureConfig_DecryptsExactGeminiKeyAndSheetUrl() {
-        assertEquals(
-            "AQ.Ab8RN6JqQRiHQCjey0DvehwhrAmWxs6JSKHDoc5vv2Coohcqkw",
-            SecureConfig.getGeminiApiKey()
-        )
+        // Por cumplimiento ToS y seguridad, ninguna API key de Gemini debe estar quemada en el repo público
+        assertEquals("", SecureConfig.getGeminiApiKey())
         assertEquals(
             "https://script.google.com/macros/s/AKfycbwrrOvaR2CYUMhXkFnfXqk-NpdkW6vS5vjpVCJbGFLewLlgpW4nk0tdLowmHUSLhe1_/exec",
             SecureConfig.getGoogleSheetUrl()

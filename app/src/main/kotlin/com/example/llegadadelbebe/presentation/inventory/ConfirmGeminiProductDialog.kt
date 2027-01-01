@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -34,6 +36,7 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -132,6 +135,7 @@ fun ConfirmGeminiProductDialog(
     }
     var isSearchingMoreImages by remember { mutableStateOf(false) }
     var searchCandidates by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showFullscreenPhoto by remember { mutableStateOf(false) }
 
     var categoryDropdownExpanded by remember { mutableStateOf(false) }
 
@@ -228,7 +232,8 @@ fun ConfirmGeminiProductDialog(
                         .border(
                             BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                             RoundedCornerShape(16.dp)
-                        ),
+                        )
+                        .clickable(enabled = previewBitmap != null) { showFullscreenPhoto = true },
                     contentAlignment = Alignment.Center
                 ) {
                     if (previewBitmap != null) {
@@ -277,6 +282,36 @@ fun ConfirmGeminiProductDialog(
                             fontSize = 11.sp
                         )
                     }
+
+                    if (previewBitmap != null) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(8.dp),
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.Black.copy(alpha = 0.55f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ZoomIn,
+                                contentDescription = "Ver foto grande con zoom",
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .padding(5.dp)
+                                    .size(15.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (showFullscreenPhoto && previewBitmap != null) {
+                    FullscreenZoomableImageDialog(
+                        title = name.ifBlank { initialProduct.name },
+                        primaryPhotoBase64 = currentPhotoBase64.ifBlank { rawCameraPhotoBase64 },
+                        secondaryPhotoBase64 = rawCameraPhotoBase64,
+                        primaryLabel = "Catálogo",
+                        secondaryLabel = "Foto Real",
+                        onDismiss = { showFullscreenPhoto = false }
+                    )
                 }
 
                 // 2. Selector de Imagen: Alternar entre Catálogo Limpio, Foto de Cámara o Buscar Más

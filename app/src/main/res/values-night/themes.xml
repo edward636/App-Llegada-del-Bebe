@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.LlegadaDelBebe" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <style name="Theme.LlegadaDelBebe.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#000000</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/Theme.LlegadaDelBebe</item>
+    </style>
+</resources>

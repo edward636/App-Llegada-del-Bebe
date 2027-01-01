@@ -15,6 +15,16 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Perfiles de tarea para enrutar cada llamada al modelo Gemini óptimo y sus respaldos verificados.
+ */
+enum class GeminiTaskProfile {
+    MULTIMODAL_OCR,
+    DEEP_ADVISORY,
+    FAST_DAILY
+}
 
 /**
  * Tipos de error tipados al invocar Gemini API para mostrar mensajes honestos y accionables.
@@ -36,24 +46,11 @@ class GeminiApiException(
 ) : RuntimeException(message, cause)
 
 /**
- * Cliente de integración oficial para la familia Gemini 3.8 / 3.6 / 2.5 Flash (Google AI Studio).
- * Utiliza Structured Outputs (JSON) y cadena de alta disponibilidad automática (Failover)
- * para extracción multimodal de productos, ingredientes, riesgos y balance de inventario.
+ * Cliente de integración oficial para Gemini API (Google AI Studio).
+ * Utiliza Structured Outputs (JSON), enrutamiento inteligente por perfil de tarea
+ * y failover automático verificado en vivo (sin modelos 404 retirados).
  */
-class GeminiClient(
-    private val preferredModel: String = "gemini-3.8-flash"
-) {
-
-    // Cadena de alta disponibilidad verificada ante picos de demanda (503/429) o retiro de modelos
-    private val modelChain = listOf(
-        preferredModel,
-        "gemini-3.6-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-        "gemini-2.5-flash-lite",
-        "gemini-flash-lite-latest",
-        "gemini-flash-latest"
-    ).distinct()
+class GeminiClient {
 
     private fun getUrlForModel(model: String) =
         "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
@@ -97,7 +94,11 @@ class GeminiClient(
                     put("maxOutputTokens", 16)
                 })
             }
-            val (_, usedModel) = executePostWithModel(requestBody.toString(), apiKey, isMultimodal = false)
+            val (_, usedModel) = executePostWithModel(
+                jsonPayload = requestBody.toString(),
+                apiKey = apiKey,
+                profile = GeminiTaskProfile.FAST_DAILY
+            )
             Result.success(usedModel)
         } catch (e: GeminiApiException) {
             Result.failure(e)
@@ -130,8 +131,9 @@ class GeminiClient(
             } else ""
 
             val promptText = """
-                Eres un pediatra neonatólogo, dermatólogo infantil y asesor de compras para bebés acompañando a Edward (Papá) y Britney (Mamá) en Venezuela ante la llegada de su hijo Ethan Eduardo.
-                Analiza con máxima precisión la fotografía del producto o su empaque (pañales, ropita, toallitas, champús, colonias, cortauñas, termómetro, cremas, teteros/biberones, medicinas, etc.).$barcodeHint
+                Eres un asistente educativo de puericultura y organización familiar acompañando a Edward (Papá) y Britney (Mamá) en Venezuela ante la llegada de su hijo Ethan Eduardo.
+                NO eres médico ni emites diagnósticos clínicos ni recetas: ofrece únicamente información orientativa de etiquetas y organización del hogar (recalca validar dudas de salud con su pediatra).
+                Analiza con máxima precisión la fotografía del producto o su empaque (pañales, ropita, toallitas, champús, colonias, cortauñas, termómetro, cremas, teteros/biberones, etc.).$barcodeHint
 
                 Pautas específicas:
                 - REGLA DE ORO DE VERACIDAD (CERO ALUCINACIÓN): NUNCA inventes o supongas ingredientes, lote, unidades o fecha de vencimiento que no estén 100% legibles en la imagen. Si un producto químico/cosmético/tópico (jabón, champú, crema, pomada, toallita, colonia, medicina, fórmula) no muestra los ingredientes o la fecha de caducidad en esta cara frontal, deja "ingredientes_materiales": "", marca "informacion_incompleta": true, y en "que_falta" redacta: "Falta fotografiar el reverso o lateral del empaque para leer la tabla de ingredientes (en inglés o español) y la fecha de caducidad con exactitud."
@@ -199,7 +201,11 @@ class GeminiClient(
                 })
             }
 
-            val responseString = executePost(requestBody.toString(), apiKey, isMultimodal = true)
+            val responseString = executePost(
+                jsonPayload = requestBody.toString(),
+                apiKey = apiKey,
+                profile = GeminiTaskProfile.MULTIMODAL_OCR
+            )
             val jsonResponse = JSONObject(responseString)
             val rawTextContent = extractCandidateText(jsonResponse)
 
@@ -275,7 +281,8 @@ class GeminiClient(
     ): Result<BabyProduct> = withContext(Dispatchers.IO) {
         try {
             val promptText = """
-                Eres un pediatra neonatólogo y químico cosmético analizando una fotografía ADICIONAL (reverso, lateral, tabla de ingredientes o código de barra) del producto de bebé: "${existingProduct.brand} ${existingProduct.name} ${existingProduct.model}".
+                Eres un asistente informativo de lectura de etiquetas cosméticas y de puericultura analizando una fotografía ADICIONAL (reverso, lateral, tabla de ingredientes o código de barra) del producto de bebé: "${existingProduct.brand} ${existingProduct.name} ${existingProduct.model}".
+                NO emites diagnósticos médicos; solo transcribes ingredientes visibles y das orientación educativa para comentar con el pediatra.
                 
                 ESTADO ACTUAL DEL PRODUCTO:
                 - Nombre: ${existingProduct.name}
@@ -328,7 +335,11 @@ class GeminiClient(
                 })
             }
 
-            val responseString = executePost(requestBody.toString(), apiKey, isMultimodal = true)
+            val responseString = executePost(
+                jsonPayload = requestBody.toString(),
+                apiKey = apiKey,
+                profile = GeminiTaskProfile.MULTIMODAL_OCR
+            )
             val jsonResponse = JSONObject(responseString)
             val rawText = extractCandidateText(jsonResponse)
 
@@ -415,7 +426,11 @@ class GeminiClient(
                 })
             }
 
-            val responseString = executePost(requestBody.toString(), apiKey, isMultimodal = false)
+            val responseString = executePost(
+                jsonPayload = requestBody.toString(),
+                apiKey = apiKey,
+                profile = GeminiTaskProfile.FAST_DAILY
+            )
             val jsonResponse = JSONObject(responseString)
             val rawText = extractCandidateText(jsonResponse)
 
@@ -471,14 +486,15 @@ class GeminiClient(
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val prompt = """
-                Eres un asesor pediátrico y puericultor empático acompañando a Edward (Papá) y Britney (Mamá) en la espera de su bebé varón.
+                Eres un asistente educativo de puericultura y organización familiar acompañando a Edward (Papá) y Britney (Mamá) en la espera de su hijo Ethan Eduardo.
+                NO eres médico ni emites diagnósticos ni prescripciones; ofrece recomendaciones prácticas de organización e inventario y recuerda confirmar cualquier duda de salud con el pediatra.
                 Revisa el balance actual de lo que ya tienen en su inventario y lo que aún les hace falta:
                 $auditSummaryText
                 
                 Proporciona en un tono cariñoso, claro y estructurado (máximo 3 párrafos breves):
                 1. ✅ Lo que ya tienen excelente y bien cubierto.
-                2. ⚠️ Qué artículos o tallas deben frenar de comprar para no acumular de más (ej. talla RN).
-                3. 🛒 Lista priorizada de qué les hace falta comprar primero para estar 100% listos.
+                2. ⚠️ Qué artículos o tallas conviene frenar de comprar para no acumular de más (ej. talla RN).
+                3. 🛒 Lista priorizada de qué conviene organizar primero (incluyendo cuidados básicos del primer mes como el ombligo, termómetro e higiene suave).
             """.trimIndent()
 
             val requestBody = JSONObject().apply {
@@ -493,7 +509,11 @@ class GeminiClient(
                 put("contents", contents)
             }
 
-            val responseString = executePost(requestBody.toString(), apiKey)
+            val responseString = executePost(
+                jsonPayload = requestBody.toString(),
+                apiKey = apiKey,
+                profile = GeminiTaskProfile.DEEP_ADVISORY
+            )
             val jsonResponse = JSONObject(responseString)
             val adviceText = extractCandidateText(jsonResponse)
 
@@ -513,14 +533,15 @@ class GeminiClient(
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val prompt = """
-                Eres un astrólogo humanista, psicólogo familiar y puericultor empático acompañando a Edward (Papá) y Britney (Mamá) ante la llegada de su bebé varón.
+                Eres un narrador simbólico y asistente creativo de bienestar familiar acompañando a Edward (Papá) y Britney (Mamá) ante la llegada de su hijo Ethan Eduardo.
+                NO sustituyes orientación psicológica ni médica profesional; ofrece una reflexión afectuosa e inspiradora con fines recreativos y de unión familiar.
                 Analiza la siguiente configuración astral de la familia:
                 $synastrySummaryText
                 
                 Redacta una lectura profunda, afectuosa, bien estructurada con subtítulos y emojis:
                 1. 💑 Sinastría Parental (Edward ↔ Britney): El regalo cósmico de su unión (destacando la Conjunción Sol Géminis - Luna Géminis, el trígono de Aire y cómo complementan el orden de Virgo con la valentía de Aries).
-                2. 💙👶 El Vínculo Padre-Hijo (Luna y Ascendente de Edward con el Bebé): Cómo Edward calmará, cuidará y guiará al niño varón desde su Luna protectora en Virgo.
-                3. 🌸👶 El Vínculo Madre-Hijo (Britney con el Bebé): La nutrición emocional de su Luna en Géminis y la paz y armonía de su Ascendente en Libra.
+                2. 💙👶 El Vínculo Padre-Hijo (Luna y Ascendente de Edward con Ethan Eduardo): Cómo Edward calmará, cuidará y guiará al niño desde su Luna protectora en Virgo.
+                3. 🌸👶 El Vínculo Madre-Hijo (Britney con Ethan Eduardo): La nutrición emocional de su Luna en Géminis y la paz y armonía de su Ascendente en Libra.
                 4. 👨‍👩‍👦 Consejo Práctico para el Hogar: Claves para apoyarse durante el posparto y mantener la alegría en casa.
                 
                 Tono: Cercano, inspirador, maduro y lleno de luz para su nueva etapa como padres.
@@ -538,7 +559,11 @@ class GeminiClient(
                 put("contents", contents)
             }
 
-            val responseString = executePost(requestBody.toString(), apiKey)
+            val responseString = executePost(
+                jsonPayload = requestBody.toString(),
+                apiKey = apiKey,
+                profile = GeminiTaskProfile.DEEP_ADVISORY
+            )
             val jsonResponse = JSONObject(responseString)
             val readingText = extractCandidateText(jsonResponse)
 
@@ -602,7 +627,11 @@ class GeminiClient(
                 })
             }
 
-            val responseString = executePost(requestBody.toString(), apiKey, isMultimodal = true)
+            val responseString = executePost(
+                jsonPayload = requestBody.toString(),
+                apiKey = apiKey,
+                profile = GeminiTaskProfile.MULTIMODAL_OCR
+            )
             val root = JSONObject(responseString)
             val text = extractCandidateText(root)
 
@@ -635,38 +664,40 @@ class GeminiClient(
     private fun executePost(
         jsonPayload: String,
         apiKey: String,
-        isMultimodal: Boolean = false
-    ): String = executePostWithModel(jsonPayload, apiKey, isMultimodal).first
+        profile: GeminiTaskProfile = GeminiTaskProfile.FAST_DAILY
+    ): String = executePostWithModel(jsonPayload, apiKey, profile).first
 
     private fun executePostWithModel(
         jsonPayload: String,
         apiKey: String,
-        isMultimodal: Boolean = false
+        profile: GeminiTaskProfile = GeminiTaskProfile.FAST_DAILY
     ): Pair<String, String> {
         var lastException: Exception? = null
         val cleanKey = apiKey.trim()
+        val isMultimodal = profile == GeminiTaskProfile.MULTIMODAL_OCR
 
         if (cleanKey.isBlank()) {
             throw GeminiApiException(
                 GeminiErrorType.AUTH_INVALID,
-                "Configura una clave API válida de Google AI Studio en Ajustes → Conexión con Gemini IA.",
+                "Configura tu clave API gratuita de Google AI Studio en Ajustes → Conexión con Gemini IA.",
                 httpCode = 401
             )
         }
 
-        // Si cambió la clave API, invalidar el modelo cacheado en sesión
+        // Si cambió la clave API, invalidar todos los modelos cacheados por perfil
         val keyHash = cleanKey.hashCode()
         if (stickyKeyHash != keyHash) {
-            stickyWorkingModel = null
+            stickyModels.clear()
             stickyKeyHash = keyHash
         }
 
-        // Priorizar el último modelo saludable verificado en la sesión para respuesta instantánea (<2s)
-        val sticky = stickyWorkingModel
-        val orderedModels = if (sticky != null && sticky in modelChain) {
-            listOf(sticky) + modelChain.filterNot { it == sticky }
+        val profileChain = modelChainFor(profile)
+        // Priorizar el último modelo saludable verificado para este perfil de tarea
+        val sticky = stickyModels[profile]
+        val orderedModels = if (sticky != null && sticky in profileChain) {
+            listOf(sticky) + profileChain.filterNot { it == sticky }
         } else {
-            modelChain
+            profileChain
         }
 
         for ((index, model) in orderedModels.withIndex()) {
@@ -676,10 +707,10 @@ class GeminiClient(
                 connection = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 8000
-                    readTimeout = if (isMultimodal) {
-                        if (index < orderedModels.lastIndex) 22000 else 28000
-                    } else {
-                        if (index < orderedModels.lastIndex) 12000 else 18000
+                    readTimeout = when (profile) {
+                        GeminiTaskProfile.MULTIMODAL_OCR -> if (index < orderedModels.lastIndex) 20000 else 28000
+                        GeminiTaskProfile.DEEP_ADVISORY -> if (index < orderedModels.lastIndex) 16000 else 24000
+                        GeminiTaskProfile.FAST_DAILY -> if (index < orderedModels.lastIndex) 10000 else 16000
                     }
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -707,13 +738,13 @@ class GeminiClient(
                 }
 
                 if (responseCode in 200..299) {
-                    stickyWorkingModel = model
+                    stickyModels[profile] = model
                     return response to model
                 }
 
                 // Error de autenticación/clave borrada: abortar inmediatamente sin reintentar otros modelos
                 if (responseCode == 401 || responseCode == 403) {
-                    stickyWorkingModel = null
+                    stickyModels.clear()
                     throw GeminiApiException(
                         GeminiErrorType.AUTH_INVALID,
                         "La clave API de Gemini fue rechazada o su proyecto fue eliminado ($responseCode). Crea una clave gratis en aistudio.google.com/apikey y pégala en Ajustes.",
@@ -722,6 +753,7 @@ class GeminiClient(
                 }
 
                 if (responseCode == 429) {
+                    if (stickyModels[profile] == model) stickyModels.remove(profile)
                     lastException = GeminiApiException(
                         GeminiErrorType.QUOTA_EXCEEDED,
                         "Límite de uso alcanzado temporalmente en $model (429).",
@@ -731,6 +763,7 @@ class GeminiClient(
                 }
 
                 if (responseCode in listOf(404, 500, 502, 503, 504)) {
+                    if (stickyModels[profile] == model) stickyModels.remove(profile)
                     lastException = GeminiApiException(
                         GeminiErrorType.MODEL_UNAVAILABLE,
                         "Modelo $model no disponible temporalmente ($responseCode).",
@@ -748,6 +781,7 @@ class GeminiClient(
                 if (e.type == GeminiErrorType.AUTH_INVALID) throw e
                 lastException = e
             } catch (e: SocketTimeoutException) {
+                if (stickyModels[profile] == model) stickyModels.remove(profile)
                 lastException = GeminiApiException(
                     GeminiErrorType.NETWORK_TIMEOUT,
                     "Tiempo de espera agotado conectando con $model. Verifica tu conexión.",
@@ -762,7 +796,7 @@ class GeminiClient(
 
         throw lastException ?: GeminiApiException(
             GeminiErrorType.MODEL_UNAVAILABLE,
-            "No se pudo conectar con ningún modelo de Gemini."
+            if (isMultimodal) "No se pudo analizar la imagen con ningún modelo de Gemini." else "No se pudo conectar con ningún modelo de Gemini."
         )
     }
 
@@ -787,7 +821,8 @@ class GeminiClient(
         try {
             val isMom = activeUser.contains("Mamá", ignoreCase = true)
             val prompt = """
-                Eres el asesor pediátrico y de apego más cariñoso para los padres Britney y Edward en la dulce espera de su bebé '$babyName'.
+                Eres un asistente educativo de acompañamiento familiar muy cariñoso para los padres Britney y Edward en la dulce espera de su bebé '$babyName'.
+                NO eres médico ni das diagnósticos; enfócate en el acompañamiento emocional, curiosidades generales del desarrollo y apoyo práctico en casa.
                 Hoy están en:
                 - Fecha de Última Regla (FUR / FUM): $lmpDate.
                 - Semana gestacional: $gestationalWeeks semanas + $gestationalDays días.
@@ -820,7 +855,11 @@ class GeminiClient(
                 })
             }
 
-            val responseString = executePost(requestBody.toString(), apiKey)
+            val responseString = executePost(
+                jsonPayload = requestBody.toString(),
+                apiKey = apiKey,
+                profile = GeminiTaskProfile.FAST_DAILY
+            )
             val root = JSONObject(responseString)
             val text = extractCandidateText(root)
             Result.success(text.trim())
@@ -839,7 +878,8 @@ class GeminiClient(
     ): Result<ParsedMedicationInfo> = withContext(Dispatchers.IO) {
         try {
             val promptText = """
-                Eres un asistente farmacéutico pediátrico y obstétrico de máxima precisión para el embarazo de Britney.
+                Eres un asistente de lectura y transcripción de empaques de vitaminas y recetas para ayudar a organizar los recordatorios del embarazo de Britney.
+                NO eres médico ni farmacéutico: NO cambies dosis, NO diagnostiques ni recetes. Limítate a transcribir exactamente lo visible y sugerir confirmar siempre los horarios e interacciones con su obstetra.
                 Analiza la fotografía de la caja de medicamento/vitamina prenatal o del récipe médico.
 
                 Debes extraer en un objeto JSON con estas claves exactas:
@@ -879,7 +919,11 @@ class GeminiClient(
                 })
             }
 
-            val responseString = executePost(requestBody.toString(), apiKey, isMultimodal = true)
+            val responseString = executePost(
+                jsonPayload = requestBody.toString(),
+                apiKey = apiKey,
+                profile = GeminiTaskProfile.MULTIMODAL_OCR
+            )
             val root = JSONObject(responseString)
             val text = extractCandidateText(root)
 
@@ -939,7 +983,11 @@ class GeminiClient(
                     put("temperature", 0.4)
                 })
             }
-            val response = executePost(jsonPayload.toString(), apiKey)
+            val response = executePost(
+                jsonPayload = jsonPayload.toString(),
+                apiKey = apiKey,
+                profile = GeminiTaskProfile.DEEP_ADVISORY
+            )
             val jsonObject = JSONObject(response)
             val text = extractCandidateText(jsonObject)
             if (text.isNotBlank()) {
@@ -954,11 +1002,37 @@ class GeminiClient(
     }
 
     companion object {
-        @Volatile
-        private var stickyWorkingModel: String? = null
+        private val stickyModels = ConcurrentHashMap<GeminiTaskProfile, String>()
 
         @Volatile
         private var stickyKeyHash: Int = 0
+
+        /**
+         * Cadena de modelos ordenada por benchmark real en vivo (sin modelos 404 retirados).
+         */
+        fun modelChainFor(profile: GeminiTaskProfile): List<String> = when (profile) {
+            GeminiTaskProfile.MULTIMODAL_OCR -> listOf(
+                "gemini-3-flash-preview",
+                "gemini-3.5-flash-lite",
+                "gemini-flash-lite-latest",
+                "gemini-3.1-flash-lite",
+                "gemini-flash-latest",
+                "gemini-3.8-flash"
+            )
+            GeminiTaskProfile.DEEP_ADVISORY -> listOf(
+                "gemini-3-flash-preview",
+                "gemini-3.5-flash-lite",
+                "gemini-flash-latest",
+                "gemini-flash-lite-latest",
+                "gemini-3.8-flash"
+            )
+            GeminiTaskProfile.FAST_DAILY -> listOf(
+                "gemini-flash-lite-latest",
+                "gemini-3.5-flash-lite",
+                "gemini-3-flash-preview",
+                "gemini-3.1-flash-lite"
+            )
+        }
 
         /**
          * Extrae el texto final de respuesta omitiendo partes internas de razonamiento (`thought: true`).

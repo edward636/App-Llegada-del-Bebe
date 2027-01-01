@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -121,6 +122,7 @@ fun InventoryScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var geminiProductToConfirm by remember { mutableStateOf<BabyProduct?>(null) }
     var selectedProductForDetail by remember { mutableStateOf<BabyProduct?>(null) }
+    var productForFullscreenPhoto by remember { mutableStateOf<BabyProduct?>(null) }
     var cameraErrorMessage by remember { mutableStateOf("") }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var isScanningBackPhoto by remember { mutableStateOf(false) }
@@ -420,6 +422,13 @@ fun InventoryScreen(
                     ProductMosaicTile(
                         product = product,
                         onClick = { selectedProductForDetail = product },
+                        onPhotoClick = {
+                            if (product.photoBase64.isNotBlank() || product.rawPhotoBase64.isNotBlank()) {
+                                productForFullscreenPhoto = product
+                            } else {
+                                selectedProductForDetail = product
+                            }
+                        },
                         onStatusToggle = {
                             syncFeedbackMessage = "⏳ Sincronizando estado de '${product.name}' en la base de datos..."
                             syncFeedbackIsError = false
@@ -673,6 +682,18 @@ fun InventoryScreen(
         )
     }
 
+    // Diálogo de foto a pantalla completa con zoom (pinch + doble toque)
+    productForFullscreenPhoto?.let { prod ->
+        FullscreenZoomableImageDialog(
+            title = prod.name,
+            primaryPhotoBase64 = prod.photoBase64.ifBlank { prod.rawPhotoBase64 },
+            secondaryPhotoBase64 = prod.rawPhotoBase64,
+            primaryLabel = "Catálogo",
+            secondaryLabel = "Foto Real",
+            onDismiss = { productForFullscreenPhoto = null }
+        )
+    }
+
     // Diálogo Manual
     if (showAddDialog) {
         AddProductDialog(
@@ -709,6 +730,7 @@ fun InventoryScreen(
 fun ProductMosaicTile(
     product: BabyProduct,
     onClick: () -> Unit,
+    onPhotoClick: () -> Unit = onClick,
     onStatusToggle: () -> Unit,
     onPackageCountChange: (Int) -> Unit = {}
 ) {
@@ -742,7 +764,8 @@ fun ProductMosaicTile(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(128.dp)
-                    .background(if (thumbBitmap != null) Color.White else maternal.photoFrameBg),
+                    .background(if (thumbBitmap != null) Color.White else maternal.photoFrameBg)
+                    .clickable(enabled = thumbBitmap != null) { onPhotoClick() },
                 contentAlignment = Alignment.Center
             ) {
                 if (thumbBitmap != null) {
@@ -824,6 +847,26 @@ fun ProductMosaicTile(
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 10.sp
+                        )
+                    }
+                }
+
+                // Insignia discreta de zoom en esquina inferior derecha
+                if (thumbBitmap != null) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp),
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.5f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ZoomIn,
+                            contentDescription = "Ver foto grande con zoom",
+                            tint = Color.White,
+                            modifier = Modifier
+                                .padding(4.dp)
+                                .size(13.dp)
                         )
                     }
                 }

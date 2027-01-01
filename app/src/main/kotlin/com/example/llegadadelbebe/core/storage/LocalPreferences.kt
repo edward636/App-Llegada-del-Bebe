@@ -755,6 +755,23 @@ class LocalPreferences(context: Context) {
         prefs.edit().putString(KEY_CUSTOM_GEMINI_API_KEY, apiKey.trim()).apply()
     }
 
+    fun getCareChecklistCheckedIds(): Set<String> {
+        return prefs.getStringSet(KEY_CARE_CHECKLIST_CHECKED, emptySet()) ?: emptySet()
+    }
+
+    fun saveCareChecklistCheckedIds(ids: Set<String>) {
+        prefs.edit().putStringSet(KEY_CARE_CHECKLIST_CHECKED, ids).apply()
+    }
+
+    fun toggleCareChecklistItem(itemId: String): Set<String> {
+        val current = getCareChecklistCheckedIds().toMutableSet()
+        if (!current.add(itemId)) {
+            current.remove(itemId)
+        }
+        saveCareChecklistCheckedIds(current)
+        return current
+    }
+
     // --- Notificaciones al Papá cuando Mamá toma vitaminas ---
     fun isDadNotifiedForDose(medId: String, dateStr: String, timeStr: String): Boolean {
         val key = "${KEY_NOTIFIED_DAD_DOSES}_${dateStr}"
@@ -825,5 +842,6 @@ class LocalPreferences(context: Context) {
         private const val KEY_MED_ATTEMPT_PREFIX = "med_attempt_"
         private const val KEY_THEME_MODE = "app_theme_mode"
         private const val KEY_CUSTOM_GEMINI_API_KEY = "custom_gemini_api_key"
+        private const val KEY_CARE_CHECKLIST_CHECKED = "growth_care_checklist_checked_v1"
     }
 }

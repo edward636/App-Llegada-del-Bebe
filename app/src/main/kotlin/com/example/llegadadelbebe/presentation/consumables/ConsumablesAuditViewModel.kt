@@ -6,8 +6,10 @@ import com.example.llegadadelbebe.data.remote.GeminiClient
 import com.example.llegadadelbebe.data.repository.BabyInventoryRepository
 import com.example.llegadadelbebe.domain.model.BabyProduct
 import com.example.llegadadelbebe.domain.model.ConsumablesAuditSummary
+import com.example.llegadadelbebe.domain.model.GrowthStageSummary
 import com.example.llegadadelbebe.domain.model.ProductStatus
 import com.example.llegadadelbebe.domain.usecase.EvaluateConsumablesUseCase
+import com.example.llegadadelbebe.domain.usecase.EvaluateGrowthReadinessUseCase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +23,7 @@ import kotlinx.coroutines.sync.withLock
 class ConsumablesAuditViewModel(
     private val repository: BabyInventoryRepository,
     private val evaluateUseCase: EvaluateConsumablesUseCase = EvaluateConsumablesUseCase(),
+    private val evaluateGrowthUseCase: EvaluateGrowthReadinessUseCase = EvaluateGrowthReadinessUseCase(),
     private val geminiClient: GeminiClient = GeminiClient(),
     private val localPreferences: com.example.llegadadelbebe.core.storage.LocalPreferences? = null
 ) : ViewModel() {
@@ -30,6 +33,29 @@ class ConsumablesAuditViewModel(
 
     private val _checkedBagIds = MutableStateFlow<Set<String>>(localPreferences?.getHospitalBagCheckedIds() ?: emptySet())
     val checkedBagIds: StateFlow<Set<String>> = _checkedBagIds.asStateFlow()
+
+    private val _checkedCareIds = MutableStateFlow<Set<String>>(localPreferences?.getCareChecklistCheckedIds() ?: emptySet())
+    val checkedCareIds: StateFlow<Set<String>> = _checkedCareIds.asStateFlow()
+
+    val growthStages: StateFlow<List<GrowthStageSummary>> = combine(
+        repository.products,
+        _checkedCareIds
+    ) { products, checkedCare ->
+        evaluateGrowthUseCase.execute(products, checkedCare)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = evaluateGrowthUseCase.execute(repository.products.value, _checkedCareIds.value)
+    )
+
+    fun toggleCareChecklistItem(itemId: String) {
+        val updated = localPreferences?.toggleCareChecklistItem(itemId) ?: run {
+            val copy = _checkedCareIds.value.toMutableSet()
+            if (!copy.add(itemId)) copy.remove(itemId)
+            copy
+        }
+        _checkedCareIds.value = updated
+    }
 
     init {
         syncHospitalBagWithCloud()
@@ -149,6 +175,18 @@ class ConsumablesAuditViewModel(
             val stats = com.example.llegadadelbebe.core.util.PregnancyCalculator.calculateFromLmp(lmp)
             val furFormatted = stats.lmpDate.format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))
 
+            val stageSummaries = growthStages.value
+            val stage0to1 = stageSummaries.firstOrNull()
+            val stage0to1Missing = stage0to1?.let { st ->
+                (st.inventoryItems + st.clinicalCareItems)
+                    .filterNot { it.isCovered }
+                    .joinToString("\n") { "- [${st.stage.shortLabel}] ${it.title}: ${it.currentInInventory}/${it.minimumTarget} (${it.minimumLabel})" }
+            }.orEmpty().ifBlank { "- Etapa 0–1M completamente cubierta." }
+
+            val nextStagesOverview = stageSummaries.drop(1).joinToString("\n") { st ->
+                "- Etapa ${st.stage.shortLabel} (${st.stage.title}): ${st.coveredCount}/${st.totalCount} cubiertos"
+            }
+
             val summaryText = """
                 ESTADO GESTACIONAL DE EDWARD Y BRITNEY (Bebé: $babyName):
                 - Fecha de Última Regla (FUR / FUM): $furFormatted
@@ -160,6 +198,12 @@ class ConsumablesAuditViewModel(
 
                 ARTÍCULOS DEL INVENTARIO QUE NOS FALTAN O ESTÁN INCOMPLETOS:
                 $missingText
+
+                FALTANTES Y CUIDADOS MÍNIMOS ETAPA 0–1M (LLEGADA Y 1ER MES):
+                $stage0to1Missing
+
+                AVANCE DE PRÓXIMAS ETAPAS (1–3M, 3–6M, 6–9M, 9–12M):
+                $nextStagesOverview
 
                 EVALUACIÓN DE METAS ESENCIALES:
                 - Pañales RN: ${currentSummary.diapersRn.currentUnits} uds (Meta: ${currentSummary.diapersRn.recommendedUnits})

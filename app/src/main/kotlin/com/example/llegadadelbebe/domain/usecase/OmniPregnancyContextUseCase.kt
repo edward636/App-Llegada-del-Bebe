@@ -146,30 +146,36 @@ class OmniPregnancyContextUseCase(
     }
 
     fun buildAiPrompt(snapshot: OmniDashboardSnapshot, babyName: String): String {
+        val growthSummary = EvaluateGrowthReadinessUseCase().execute(emptyList(), emptySet())
+        val firstMonthCareHint = growthSummary.firstOrNull()?.clinicalCareItems
+            ?.joinToString(", ") { it.title }
+            .orEmpty()
         return """
-            Actúa como un Obstetra y Consultor de Cuidado Perinatal de cabecera potenciado por Gemini 3.8 Flash para los padres Edward y Britney en Venezuela.
+            Actúa como un asistente educativo de puericultura y organización familiar para los padres Edward y Britney en Venezuela.
+            REGLA DE SEGURIDAD: No eres médico ni pediatra. No emitas diagnósticos, recetas ni indicaciones clínicas definitivas; recuerda siempre validar dudas de salud con el pediatra u obstetra de $babyName.
             Bebé en camino: $babyName.
             
             ESTADO INTEGRAL 360° DE LA FAMILIA:
             - Fecha de Última Regla (FUR / FUM): ${snapshot.pregnancyStats.lmpDate.format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))}.
             - Semana Gestacional: ${snapshot.pregnancyStats.currentWeeks} semanas + ${snapshot.pregnancyStats.currentDays} días (${if (snapshot.pregnancyStats.trimester == 1) "1er" else if (snapshot.pregnancyStats.trimester == 2) "2do" else "3er"} Trimestre).
             - Fecha Probable de Parto (FPP según Naegele): ${snapshot.pregnancyStats.estimatedDueDate.format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))} (Faltan ${snapshot.pregnancyStats.daysRemaining} días).
-            - Fruta Criolla y Fauna Venezolana de referencia: ${snapshot.pregnancyStats.growthMilestone.fruitName} (${snapshot.pregnancyStats.growthMilestone.lengthCm} cm, ${snapshot.pregnancyStats.growthMilestone.weightGrams} g) / ${snapshot.pregnancyStats.growthMilestone.animalName}.
+            - Referencia de crecimiento: ${snapshot.pregnancyStats.growthMilestone.fruitName} (${snapshot.pregnancyStats.growthMilestone.lengthCm} cm, ${snapshot.pregnancyStats.growthMilestone.weightGrams} g) / ${snapshot.pregnancyStats.growthMilestone.animalName}.
             - Índice de Preparación General: ${snapshot.readinessScorePercent}% sobre 100%.
               * Preparación de Inventario: ${snapshot.inventoryScorePercent}%
               * Maleta Clínica: ${snapshot.hospitalBagCheckedCount}/${snapshot.hospitalBagTotalCount} ítems listos (${snapshot.hospitalBagScorePercent}%)
-              * Cumplimiento de Vitaminas de Mamá: ${snapshot.medicationsAdherence.takenTodayCount}/${snapshot.medicationsAdherence.totalMedications} tomadas hoy.
-            - Déficits de Stock / Compras detectados:
-              ${if (snapshot.criticalDeficits.isEmpty()) "• ¡Todo el inventario crítico y maleta están cubiertos!" else snapshot.criticalDeficits.joinToString("\n              ") { "• $it" }}
+              * Registro de Vitaminas de Mamá: ${snapshot.medicationsAdherence.takenTodayCount}/${snapshot.medicationsAdherence.totalMedications} tomadas hoy.
+            - Cuidados clave del primer mes a recordar: ${firstMonthCareHint.ifBlank { "Cordón umbilical, control de temperatura, higiene nasal, sueño seguro y controles pediátricos" }}.
+            - Faltantes de Inventario detectados:
+              ${if (snapshot.criticalDeficits.isEmpty()) "• ¡El inventario base y la maleta lucen muy bien encaminados!" else snapshot.criticalDeficits.joinToString("\n              ") { "• $it" }}
             - Presupuesto Pendiente Estimado: $${String.format(java.util.Locale.US, "%.2f", snapshot.totalPendingBudgetUsd)} USD (Tasa BCV: ${snapshot.bcvRate} Bs/USD).
 
             INSTRUCCIONES DE RESPUESTA:
-            Genera un informe ejecutivo cálido, motivador y sumamente estructurado con:
-            1. 🩺 **Diagnóstico Clínico del Momento:** Qué está viviendo el bebé esta semana en la pancita y cómo consentir a Britney hoy.
-            2. 🎯 **Las 3 Prioridades Inmediatas:** Qué debe comprar o preparar Edward primero sin gastar de más en comercios de Venezuela.
-            3. 🎒 **Consejo de Maleta y Clínica:** Alerta si la maleta debe estar ya en el carro según las semanas actuales.
+            Genera una guía informativa cálida, motivadora y bien estructurada con:
+            1. 🌱 **Resumen de la Etapa de $babyName:** Qué ocurre en esta semana del embarazo y cómo acompañar a Britney hoy.
+            2. 🎯 **Las 3 Prioridades Inmediatas:** Qué conviene organizar o comprar primero sin gastar de más en Venezuela (evitando exceso en talla RN).
+            3. 🎒 **Maleta y Cuidados del 1er Mes:** Recordatorio práctico (ej. cuidado del ombligo, temperatura y sueño seguro) y cuándo tener lista la maleta.
             4. 💌 **Mensaje de Aliento Familiar:** Para Edward y Britney con amor.
-            (Sé conciso, empático, directo y utiliza viñetas legibles generadas con Gemini 3.8 Flash).
+            Cierra con una nota breve: "Guía informativa familiar — confirma cualquier decisión de salud con el pediatra u obstetra."
         """.trimIndent()
     }
 }

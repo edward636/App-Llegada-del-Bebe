@@ -1,11 +1,16 @@
 package com.example.llegadadelbebe
 
+import com.example.llegadadelbebe.core.security.SecureConfig
 import com.example.llegadadelbebe.data.remote.CatalogImageFetcher
+import com.example.llegadadelbebe.data.remote.GeminiClient
+import com.example.llegadadelbebe.data.remote.GeminiTaskProfile
+import com.example.llegadadelbebe.domain.model.BabyGrowthStage
 import com.example.llegadadelbebe.domain.model.BabyProduct
 import com.example.llegadadelbebe.domain.model.DiaperSizeTier
 import com.example.llegadadelbebe.domain.model.ProductCategory
 import com.example.llegadadelbebe.domain.model.ProductStatus
 import com.example.llegadadelbebe.domain.usecase.EvaluateConsumablesUseCase
+import com.example.llegadadelbebe.domain.usecase.EvaluateGrowthReadinessUseCase
 import com.example.llegadadelbebe.domain.usecase.OmniPregnancyContextUseCase
 import com.example.llegadadelbebe.presentation.inventory.InventoryViewModel
 import org.junit.Assert.assertEquals
@@ -243,5 +248,79 @@ class InventoryAndGeminiAuditTest {
             category = ProductCategory.DIAPERS
         )
         assertNull(InventoryViewModel.findExistingDuplicate(differentSize, existing))
+    }
+
+    @Test
+    fun testGeminiModelRouting_UsesVerifiedModelsWithoutRetired25Series() {
+        val ocr = GeminiClient.modelChainFor(GeminiTaskProfile.MULTIMODAL_OCR)
+        val advisory = GeminiClient.modelChainFor(GeminiTaskProfile.DEEP_ADVISORY)
+        val fast = GeminiClient.modelChainFor(GeminiTaskProfile.FAST_DAILY)
+
+        assertEquals("gemini-3-flash-preview", ocr.first())
+        assertEquals("gemini-3-flash-preview", advisory.first())
+        assertEquals("gemini-flash-lite-latest", fast.first())
+
+        val allModels = ocr + advisory + fast
+        assertFalse(allModels.any { it.startsWith("gemini-2.5-") })
+        assertFalse(allModels.any { it == "gemini-4-argon" })
+        assertFalse(allModels.any { it == "gemini-4-carbon" })
+    }
+
+    @Test
+    fun testSecureConfig_HasNoHardcodedGeminiApiKey() {
+        assertEquals("", SecureConfig.getGeminiApiKey())
+    }
+
+    @Test
+    fun testGrowthReadinessUseCase_CoversFiveStagesAndClinicalCare() {
+        val growthUseCase = EvaluateGrowthReadinessUseCase()
+        val products = listOf(
+            BabyProduct(id = "c1", name = "Body RN", category = ProductCategory.CLOTHING, stageSize = "RN", packageCount = 1, unitsPerPackage = 6, quantityCurrent = 6),
+            BabyProduct(id = "c2", name = "Semanario 0-3M", category = ProductCategory.CLOTHING, stageSize = "RN / 0-3M", packageCount = 1, unitsPerPackage = 7, quantityCurrent = 7),
+            BabyProduct(id = "c3", name = "Conjunto 6-9M", category = ProductCategory.CLOTHING, stageSize = "6-9M", packageCount = 1, unitsPerPackage = 4, quantityCurrent = 4),
+            BabyProduct(id = "c4", name = "Pijama 9-12M", category = ProductCategory.CLOTHING, stageSize = "9-12M", packageCount = 1, unitsPerPackage = 3, quantityCurrent = 3),
+            BabyProduct(id = "k1", name = "Kit Gasas Estériles Cordón", category = ProductCategory.HEALTH, packageCount = 1, unitsPerPackage = 1, quantityCurrent = 1),
+            BabyProduct(id = "k2", name = "Termómetro Digital Punta Flexible", category = ProductCategory.HEALTH, packageCount = 1, unitsPerPackage = 1, quantityCurrent = 1)
+        )
+
+        val stages = growthUseCase.execute(products, checkedCareIds = setOf("care_safe_sleep"))
+        assertEquals(5, stages.size)
+        assertEquals(
+            listOf(
+                BabyGrowthStage.ARRIVAL_MONTH_1,
+                BabyGrowthStage.MONTHS_1_TO_3,
+                BabyGrowthStage.MONTHS_3_TO_6,
+                BabyGrowthStage.MONTHS_6_TO_9,
+                BabyGrowthStage.MONTHS_9_TO_12
+            ),
+            stages.map { it.stage }
+        )
+
+        val stage01 = stages[0]
+        val clothesRnItem = stage01.inventoryItems.first { it.id == "inv_01_clothes_rn" }
+        assertEquals(6, clothesRnItem.currentInInventory)
+        assertTrue(clothesRnItem.isCovered)
+        assertTrue("Body RN" in clothesRnItem.matchedProductNames)
+
+        val umbilical = stage01.clinicalCareItems.first { it.id == "care_umbilical" }
+        assertTrue(umbilical.isCovered)
+        assertTrue("Kit Gasas Estériles Cordón" in umbilical.matchedProductNames)
+
+        val thermometer = stage01.clinicalCareItems.first { it.id == "care_thermometer" }
+        assertTrue(thermometer.isCovered)
+
+        val safeSleep = stage01.clinicalCareItems.first { it.id == "care_safe_sleep" }
+        assertTrue(safeSleep.isCovered)
+
+        // Semanario "RN / 0-3M" cuenta una sola vez en 1-3M
+        val stage13 = stages[1]
+        val clothes03Item = stage13.inventoryItems.first { it.id == "inv_13_clothes_03" }
+        assertEquals(7, clothes03Item.currentInInventory)
+
+        val stage69 = stages[3]
+        assertEquals(4, stage69.inventoryItems.first { it.id == "inv_69_clothes_69" }.currentInInventory)
+
+        val stage912 = stages[4]
+        assertEquals(3, stage912.inventoryItems.first { it.id == "inv_912_clothes_912" }.currentInInventory)
     }
 }

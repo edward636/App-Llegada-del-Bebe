@@ -374,8 +374,8 @@ fun SettingsScreen(
 
                     val badgeStatusText = when (geminiStatusSuccess) {
                         true -> "🟢 Conectada"
-                        false -> "🔴 Requiere nueva clave"
-                        null -> if (currentGeminiApiKey.isNotBlank()) "🟡 Guardada (sin probar)" else "⚪ Usando respaldo"
+                        false -> "🔴 Requiere revisión"
+                        null -> if (currentGeminiApiKey.isNotBlank()) "🟡 Guardada (sin probar)" else "⚪ Sin clave configurada"
                     }
 
                     Row(
@@ -385,6 +385,46 @@ fun SettingsScreen(
                         StatusChip(label = "Google Sheets", status = "🟢 Automático")
                         StatusChip(label = "Gemini IA", status = badgeStatusText)
                     }
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "Enrutamiento inteligente de modelos",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "📷 Escaneo y etiquetas: gemini-3-flash-preview (respaldo: 3.5-flash-lite / flash-lite-latest)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "📋 Asesoría y balance: gemini-3-flash-preview (respaldo: 3.5-flash-lite / flash-latest)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "✨ Carta diaria y código: gemini-flash-lite-latest (respaldo: 3.5-flash-lite)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Privacidad y uso responsable: la clave se guarda únicamente en este teléfono (nunca se sube a GitHub). Las sugerencias de IA son educativas y no sustituyen la consulta con el pediatra u obstetra.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                        lineHeight = 15.sp
+                    )
 
                     if (!geminiStatusMessage.isNullOrBlank()) {
                         val statusBg = if (geminiStatusSuccess == true) maternal.successBg else maternal.dangerBg
@@ -416,8 +456,13 @@ fun SettingsScreen(
                                 isTestingGemini = true
                                 geminiStatusMessage = null
                                 coroutineScope.launch {
-                                    val keyToTest = candidateKey.ifBlank { SecureConfig.getGeminiApiKey() }
-                                    val testResult = geminiClient.testConnection(keyToTest)
+                                    if (candidateKey.isBlank()) {
+                                        isTestingGemini = false
+                                        geminiStatusSuccess = false
+                                        geminiStatusMessage = "Pega tu clave API de Google AI Studio antes de probar la conexión."
+                                        return@launch
+                                    }
+                                    val testResult = geminiClient.testConnection(candidateKey)
                                     isTestingGemini = false
                                     if (testResult.isSuccess) {
                                         val modelUsed = testResult.getOrNull() ?: "Gemini"

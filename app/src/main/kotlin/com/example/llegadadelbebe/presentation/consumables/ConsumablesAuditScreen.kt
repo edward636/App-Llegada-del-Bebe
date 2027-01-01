@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,11 +58,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.llegadadelbebe.R
 import com.example.llegadadelbebe.core.ui.FormattedMarkdownText
 import com.example.llegadadelbebe.core.storage.LocalPreferences
+import com.example.llegadadelbebe.domain.model.BabyGrowthStage
 import com.example.llegadadelbebe.domain.model.BabyProduct
+import com.example.llegadadelbebe.domain.model.ChecklistCoverageStatus
 import com.example.llegadadelbebe.domain.model.ConsumableCategoryAudit
 import com.example.llegadadelbebe.domain.model.ConsumablesAuditSummary
 import com.example.llegadadelbebe.domain.model.DiaperSizeBreakdown
 import com.example.llegadadelbebe.domain.model.GeneralConsumablesSummary
+import com.example.llegadadelbebe.domain.model.GrowthChecklistItem
+import com.example.llegadadelbebe.domain.model.GrowthStageSummary
 import com.example.llegadadelbebe.domain.model.HospitalBagCheckItem
 import com.example.llegadadelbebe.domain.model.HospitalBagSection
 import com.example.llegadadelbebe.domain.model.ProductCategory
@@ -82,9 +87,11 @@ fun ConsumablesAuditScreen(
     val advice by viewModel.geminiAdvice.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoadingAdvice.collectAsStateWithLifecycle()
     val checkedHospitalBagItemIds by viewModel.checkedBagIds.collectAsStateWithLifecycle()
+    val growthStages by viewModel.growthStages.collectAsStateWithLifecycle()
 
-    // 0 = Llegada del Bebé (Casa), 1 = Bolsito del Parto (Maleta Clínica), 2 = Después del Nacimiento
+    // 0 = Plan por Etapas, 1 = En casa, 2 = Maleta clínica, 3 = Más adelante
     var selectedSection by remember { mutableIntStateOf(0) }
+    var selectedStageIndex by remember { mutableIntStateOf(0) }
 
     val ownedProducts = remember(products) {
         products.filter { it.status != ProductStatus.PENDING }
@@ -121,39 +128,44 @@ fun ConsumablesAuditScreen(
             }
 
             // =========================================================================
-            // 2. SELECTOR DE LAS 3 SECCIONES PRINCIPALES
+            // 2. SELECTOR DE LAS 4 SECCIONES PRINCIPALES
             // =========================================================================
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Selecciona la etapa a revisar:",
+                    text = "Organización de la llegada de Ethan Eduardo:",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
                         selected = selectedSection == 0,
                         onClick = { selectedSection = 0 },
-                        label = { Text("En casa", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) },
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.weight(1f)
+                        label = { Text("Plan por etapas", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) },
+                        shape = RoundedCornerShape(999.dp)
                     )
                     FilterChip(
                         selected = selectedSection == 1,
                         onClick = { selectedSection = 1 },
-                        label = { Text("Maleta clínica", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) },
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.weight(1.2f)
+                        label = { Text("En casa", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) },
+                        shape = RoundedCornerShape(999.dp)
                     )
                     FilterChip(
                         selected = selectedSection == 2,
                         onClick = { selectedSection = 2 },
+                        label = { Text("Maleta clínica", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) },
+                        shape = RoundedCornerShape(999.dp)
+                    )
+                    FilterChip(
+                        selected = selectedSection == 3,
+                        onClick = { selectedSection = 3 },
                         label = { Text("Más adelante", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) },
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.weight(1.1f)
+                        shape = RoundedCornerShape(999.dp)
                     )
                 }
             }
@@ -163,6 +175,16 @@ fun ConsumablesAuditScreen(
             // =========================================================================
             when (selectedSection) {
                 0 -> {
+                    // SECCIÓN 0: CHECKLIST PROGRESIVO POR ETAPAS (0–1M, 1–3M, 3–6M, 6–9M, 9–12M) + CUIDADOS CLÍNICOS
+                    GrowthStageChecklistSection(
+                        stages = growthStages,
+                        selectedStageIndex = selectedStageIndex,
+                        onSelectStage = { selectedStageIndex = it },
+                        onToggleCareItem = { viewModel.toggleCareChecklistItem(it) }
+                    )
+                }
+
+                1 -> {
                     // SECCIÓN 1: LLEGADA DEL BEBÉ (PREPARACIÓN PARA EL HOGAR / SEMANAS INICIALES)
                     HomeArrivalSection(
                         summary = summary,
@@ -171,7 +193,7 @@ fun ConsumablesAuditScreen(
                     )
                 }
 
-                1 -> {
+                2 -> {
                     // SECCIÓN 2: EL BOLSITO PARA EL DÍA DEL PARTO (MALETA CLÍNICA / CHECKLIST)
                     HospitalBagSectionView(
                         sections = summary.hospitalBagSections,
@@ -183,7 +205,7 @@ fun ConsumablesAuditScreen(
                     )
                 }
 
-                2 -> {
+                3 -> {
                     // SECCIÓN 3: PARA DESPUÉS DEL NACIMIENTO (ETAPAS POSTERIORES & RESERVA)
                     PostBirthSection(
                         summary = summary,
@@ -193,7 +215,7 @@ fun ConsumablesAuditScreen(
             }
 
             // =========================================================================
-            // 4. ASESOR INTELIGENTE GEMINI 3.8
+            // 4. ASESORÍA FAMILIAR CON GEMINI IA (CUMPLIMIENTO EDUCATIVO)
             // =========================================================================
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -207,7 +229,7 @@ fun ConsumablesAuditScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "🤖 Diagnóstico Pediátrico con Gemini 3.8 Flash",
+                            text = "✨ Asesoría Familiar con Gemini IA",
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
                             color = MaterialTheme.colorScheme.primary
@@ -225,10 +247,10 @@ fun ConsumablesAuditScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             lineHeight = 20.sp
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                     } else {
                         Text(
-                            text = "Gemini 3.8 Flash analiza la fecha de última regla (05/06/2026), semanas de gestación e inventario actual para aconsejar qué priorizar sin gastar de más en comercios de Venezuela.",
+                            text = "Analiza tu inventario actual, el plan por etapas (0–1M a 9–12M) y los cuidados básicos del primer mes para sugerir qué priorizar sin comprar de más.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -241,12 +263,340 @@ fun ConsumablesAuditScreen(
                         enabled = !isLoading,
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Text(if (advice.isBlank()) "Analizar Balance e Inventario con IA" else "Actualizar Diagnóstico con IA")
+                        Text(if (advice.isBlank()) "Generar Guía de Prioridades con IA" else "Actualizar Guía con IA")
                     }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Guía informativa familiar — confirma siempre indicaciones médicas con el pediatra u obstetra de Ethan Eduardo.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                        lineHeight = 14.sp
+                    )
                 }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+/**
+ * SECCIÓN 0: PLAN PROGRESIVO POR ETAPAS (0–1M, 1–3M, 3–6M, 6–9M, 9–12M)
+ * Cruza el inventario real contra los mínimos recomendados e incluye cuidados clínicos mínimos.
+ */
+@Composable
+fun GrowthStageChecklistSection(
+    stages: List<GrowthStageSummary>,
+    selectedStageIndex: Int,
+    onSelectStage: (Int) -> Unit,
+    onToggleCareItem: (String) -> Unit
+) {
+    if (stages.isEmpty()) return
+    val maternal = LocalMaternalColors.current
+    val safeIndex = selectedStageIndex.coerceIn(0, stages.lastIndex)
+    val activeStage = stages[safeIndex]
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Chips de etapas
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            stages.forEachIndexed { idx, summary ->
+                val isSelected = idx == safeIndex
+                FilterChip(
+                    selected = isSelected,
+                    onClick = { onSelectStage(idx) },
+                    label = {
+                        Text(
+                            text = "${summary.stage.shortLabel} (${summary.coveredCount}/${summary.totalCount})",
+                            fontSize = 12.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    },
+                    shape = RoundedCornerShape(999.dp)
+                )
+            }
+        }
+
+        // Tarjeta resumen de la etapa seleccionada
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = if (maternal.isDark) 0.dp else 1.5.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = activeStage.stage.title,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = activeStage.stage.ageRange,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (activeStage.progressPercent >= 1f) maternal.successBg else MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = "${activeStage.coveredCount}/${activeStage.totalCount} (${(activeStage.progressPercent * 100).toInt()}%)",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (activeStage.progressPercent >= 1f) maternal.successText else MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+
+                LinearProgressIndicator(
+                    progress = { activeStage.progressPercent },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = if (activeStage.progressPercent >= 1f) maternal.successText else MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "Pañales: ${activeStage.stage.diaperSizesHint}",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "Ropa: ${activeStage.stage.clothingSizeHint}",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+
+        // Lista de esenciales de inventario vs mínimo recomendado
+        Text(
+            text = "Esenciales de inventario (real vs. mínimo)",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+        activeStage.inventoryItems.forEach { item ->
+            GrowthChecklistItemCard(
+                item = item,
+                onToggleCheck = { onToggleCareItem(item.id) }
+            )
+        }
+
+        // Lista de cuidados clínicos mínimos de la etapa
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = "Cuidados clínicos mínimos de la etapa",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+        activeStage.clinicalCareItems.forEach { item ->
+            GrowthChecklistItemCard(
+                item = item,
+                onToggleCheck = { onToggleCareItem(item.id) },
+                isClinicalCard = true
+            )
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = maternal.infoBg,
+            border = BorderStroke(1.dp, maternal.infoText.copy(alpha = 0.25f))
+        ) {
+            Text(
+                text = "ℹ️ Lista informativa de puericultura familiar. Cualquier duda sobre cordón umbilical, fiebre, alimentación o vacunas confírmala siempre con el pediatra de Ethan Eduardo.",
+                modifier = Modifier.padding(12.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = maternal.infoText,
+                lineHeight = 16.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun GrowthChecklistItemCard(
+    item: GrowthChecklistItem,
+    onToggleCheck: () -> Unit,
+    isClinicalCard: Boolean = false
+) {
+    val maternal = LocalMaternalColors.current
+    var expanded by remember(item.id) { mutableStateOf(item.id == "care_umbilical") }
+
+    val (badgeBg, badgeFg, badgeText) = when (item.status) {
+        ChecklistCoverageStatus.COVERED -> Triple(maternal.successBg, maternal.successText, "Listo")
+        ChecklistCoverageStatus.PARTIAL -> Triple(maternal.warningBg, maternal.warningText, "Parcial (${item.currentInInventory}/${item.minimumTarget})")
+        ChecklistCoverageStatus.MISSING -> Triple(maternal.dangerBg, maternal.dangerText, if (isClinicalCard) "Pendiente" else "Falta")
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                if (item.clinicalGuidance.isNotBlank()) expanded = !expanded else onToggleCheck()
+            },
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (item.isCovered) maternal.successBorder else MaterialTheme.colorScheme.outlineVariant
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (maternal.isDark) 0.dp else 1.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Checkbox(
+                    checked = item.isCovered,
+                    onCheckedChange = { onToggleCheck() },
+                    colors = CheckboxDefaults.colors(checkedColor = maternal.successText)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = badgeBg
+                        ) {
+                            Text(
+                                text = badgeText,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = badgeFg
+                            )
+                        }
+                    }
+                    Text(
+                        text = item.subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = if (isClinicalCard) {
+                            "Sugerencia: ${item.minimumLabel}"
+                        } else {
+                            "En inventario: ${item.currentInInventory} • ${item.minimumLabel}"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (item.isCovered) maternal.successText else MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            if (item.matchedProductNames.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item.matchedProductNames.forEach { prodName ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = maternal.infoBg
+                        ) {
+                            Text(
+                                text = prodName,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                fontSize = 10.sp,
+                                color = maternal.infoText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (item.clinicalGuidance.isNotBlank()) {
+                if (expanded) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 8.dp, end = 4.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    ) {
+                        Text(
+                            text = item.clinicalGuidance,
+                            modifier = Modifier.padding(10.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            lineHeight = 18.sp
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Toca para ver la guía de cuidado",
+                        modifier = Modifier.padding(start = 48.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
         }
     }
 }

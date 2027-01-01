@@ -17,11 +17,6 @@ object SecureConfig {
     private const val ENCRYPTED_SHEETS_URL =
         "KhUWCTFVVh1DUUQvERlHCxY8Ag8XSxckCFYrDhEwHRpbHUo4CggdJwMTMBMtDyM9S3FpZ3suOQYvAh8LFAhfKwQvDi5wGSF3BAMEOCYzIykiCAQTDg0FCRVbF1kARlIKDhoEJCwAKQsXVCtkAAEjDA=="
 
-    // Gemini API Key: AQ.Ab8RN6JqQRiHQCjey0DvehwhrAmWxs6JSKHDoc5vv2Coohcqkw
-    // Cifrada con XOR(CRYPTO_SEED) + Base64 verificada
-    private const val ENCRYPTED_GEMINI_KEY =
-        "AzBMOCBXK3wGeEcXMwQhPTo5ABpCIQIuDQ4uHTMvJREHWC8qCiYgKwJRNBdQOi0AEVFBWUE="
-
     /**
      * Retorna la URL de Google Sheets descifrada en memoria y verificada.
      */
@@ -32,20 +27,17 @@ object SecureConfig {
     }
 
     /**
-     * Retorna la clave API de Gemini descifrada de respaldo (puede haber expirado si el proyecto GCP se borró).
+     * Por seguridad y cumplimiento de los Términos de la API de Gemini, no se almacena
+     * ninguna clave API en el código fuente ni en el repositorio público.
+     * Cada familia pega su propia clave gratuita de Google AI Studio en Ajustes.
      */
-    fun getGeminiApiKey(): String {
-        val fallback = "AQ.Ab8RN6JqQRiHQCjey0DvehwhrAmWxs6JSKHDoc5vv2Coohcqkw"
-        val decrypted = decrypt(ENCRYPTED_GEMINI_KEY, fallback)
-        return if (decrypted.startsWith("AQ.") || decrypted.startsWith("AIza")) decrypted else fallback
-    }
+    fun getGeminiApiKey(): String = ""
 
     /**
-     * Resuelve la clave API activa priorizando la clave personalizada guardada en Ajustes.
+     * Resuelve la clave API activa configurada localmente por el usuario en Ajustes.
      */
     fun resolveGeminiApiKey(localPreferences: LocalPreferences): String {
-        val custom = localPreferences.getCustomGeminiApiKey()
-        return if (custom.isNotBlank()) custom else getGeminiApiKey()
+        return localPreferences.getCustomGeminiApiKey()
     }
 
     /**

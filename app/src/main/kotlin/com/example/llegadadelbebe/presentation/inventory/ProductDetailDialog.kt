@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -34,6 +36,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -115,6 +118,7 @@ fun ProductDetailDialog(
     var isSearchingCatalogImage by remember { mutableStateOf(false) }
     var searchCandidates by remember { mutableStateOf<List<String>>(emptyList()) }
     var showCandidatesRow by remember { mutableStateOf(false) }
+    var showFullscreenPhoto by remember { mutableStateOf(false) }
 
     val activePhotoToDisplay = if (isShowingRawPhoto && rawPhotoBase64.isNotBlank()) rawPhotoBase64 else currentPhotoBase64
     val decodedBitmap = remember(activePhotoToDisplay) {
@@ -157,7 +161,8 @@ fun ProductDetailDialog(
                         .border(
                             BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                             RoundedCornerShape(18.dp)
-                        ),
+                        )
+                        .clickable(enabled = decodedBitmap != null) { showFullscreenPhoto = true },
                     contentAlignment = Alignment.Center
                 ) {
                     if (decodedBitmap != null) {
@@ -214,6 +219,36 @@ fun ProductDetailDialog(
                             fontSize = 12.sp
                         )
                     }
+
+                    if (decodedBitmap != null) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(10.dp),
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.Black.copy(alpha = 0.55f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ZoomIn,
+                                contentDescription = "Ver foto grande con zoom",
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .padding(6.dp)
+                                    .size(16.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (showFullscreenPhoto && decodedBitmap != null) {
+                    FullscreenZoomableImageDialog(
+                        title = product.name,
+                        primaryPhotoBase64 = currentPhotoBase64.ifBlank { rawPhotoBase64 },
+                        secondaryPhotoBase64 = rawPhotoBase64,
+                        primaryLabel = "Catálogo",
+                        secondaryLabel = "Cámara",
+                        onDismiss = { showFullscreenPhoto = false }
+                    )
                 }
 
                 // Selector de Imagen y Botón de Búsqueda de Catálogo

@@ -215,11 +215,11 @@ class InventoryViewModel(
                         brand = extracted.brand,
                         model = extracted.model,
                         category = extracted.category.displayName
-                    ) ?: if (!farmatodoHit?.mediaImageUrl.isNullOrBlank()) {
-                        CatalogImageFetcher.downloadAndProcessThumbnail(farmatodoHit!!.mediaImageUrl, maxDimension = 300)
-                    } else if (!obfHit?.imageUrl.isNullOrBlank()) {
-                        CatalogImageFetcher.downloadAndProcessThumbnail(obfHit!!.imageUrl, maxDimension = 300)
-                    } else null
+                    ) ?: farmatodoHit?.mediaImageUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                        CatalogImageFetcher.downloadAndProcessThumbnail(url, maxDimension = 300)
+                    } ?: obfHit?.imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                        CatalogImageFetcher.downloadAndProcessThumbnail(url, maxDimension = 300)
+                    }
 
                     extracted = extracted.copy(
                         photoBase64 = catalogThumb ?: thumbnailBase64,
